@@ -106,6 +106,13 @@ explicit binding and, for creation, a generic model contract.
 the shared semantic workspace state. Creation and publication read the written
 sources back and reject a semantic difference before publishing them.
 
+The generated instance class exposes `Create()`. Each call creates a fresh
+model. The reader also accepts older sources with `CreateBuiltIn()`,
+`BuiltIn`, and local record variables. It interprets those declarations
+without running their factory or initializing their cache. Consumers that
+regenerate their sources should migrate compiled calls to `Create()` in
+the same change and use a Meta reader that understands the new syntax.
+
 Object references are the natural in-memory C# integrity surface. Serialized
 identities are transport details used to persist and reconstruct those
 references.

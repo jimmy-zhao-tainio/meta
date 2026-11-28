@@ -4,7 +4,6 @@ using Meta.Operations;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Meta.Surfaces.CSharp;
 
@@ -30,7 +29,9 @@ public static class MetaCSharpWriter
         }
 
         ValidateIdentifiers(state.Model);
-        var source = BuildSource(state);
+        var source = BuildSource(state)
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\n", "\r\n", StringComparison.Ordinal);
         var tree = CSharpSyntaxTree.ParseText(source);
         var syntaxErrors = tree.GetDiagnostics()
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
@@ -44,15 +45,11 @@ public static class MetaCSharpWriter
                 string.Join(" | ", syntaxErrors));
         }
 
-        var normalizedRoot = tree.GetRoot().NormalizeWhitespace();
-        var normalizedSource = new FormatterCompatibleWhitespaceRewriter()
-            .Visit(normalizedRoot)!
-            .ToFullString();
-        EnsureCompiles(normalizedSource);
+        EnsureCompiles(source);
 
         return new MetaCSharp(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            [$"{state.Model.Name}.meta.cs"] = normalizedSource,
+            [$"{state.Model.Name}.meta.cs"] = source,
         });
     }
 
@@ -84,50 +81,37 @@ public static class MetaCSharpWriter
             .Append(Id(model.Name + "Instance"))
             .AppendLine();
         builder.AppendLine("{");
-        builder.Append("    private static readonly ")
-            .Append(Id(model.Name + "Model"))
-            .AppendLine(" _builtIn = CreateBuiltIn();");
         builder.Append("    public static ")
             .Append(Id(model.Name + "Model"))
-            .AppendLine(" BuiltIn => _builtIn;");
-        builder.AppendLine();
-        builder.Append("    public static ")
-            .Append(Id(model.Name + "Model"))
-            .AppendLine(" CreateBuiltIn()");
+            .AppendLine(" Create()");
         builder.AppendLine("    {");
         builder.Append("        var model = ")
             .Append(Id(model.Name + "Model"))
             .AppendLine(".CreateEmpty();");
         builder.AppendLine();
 
-        var recordVariables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var nextRecordNumber = 0;
+        var recordsByEntity = entities.ToDictionary(
+            entity => entity.Name,
+            entity => GetRecords(state.Instance, entity.Name),
+            MetaName.Comparer);
         foreach (var entity in entities)
         {
-            foreach (var record in GetRecords(state.Instance, entity.Name))
+            foreach (var record in recordsByEntity[entity.Name])
             {
-                var variableName = "record" + nextRecordNumber++;
-                recordVariables.Add(RecordKey(entity.Name, record.Id), variableName);
-                AppendRecord(builder, entity, record, variableName);
-                builder.Append("        model.")
-                    .Append(Id(entity.GetListName()))
-                    .Append(".Add(")
-                    .Append(variableName)
-                    .AppendLine(");");
+                AppendRecord(builder, entity, record);
                 builder.AppendLine();
             }
         }
 
         foreach (var entity in entities)
         {
-            var records = GetRecords(state.Instance, entity.Name);
-            for (var index = 0; index < records.Count; index++)
+            foreach (var source in recordsByEntity[entity.Name])
             {
                 foreach (var relationship in entity.Relationships
                              .OrderBy(item => item.GetColumnName(), StringComparer.OrdinalIgnoreCase)
                              .ThenBy(item => item.GetColumnName(), StringComparer.Ordinal))
                 {
-                    if (!records[index].RelationshipIds.TryGetValue(
+                    if (!source.RelationshipIds.TryGetValue(
                             relationship.GetColumnName(),
                             out var targetId) ||
                         string.IsNullOrWhiteSpace(targetId))
@@ -135,25 +119,14 @@ public static class MetaCSharpWriter
                         continue;
                     }
 
-                    var sourceRecord = records[index];
-                    if (!recordVariables.TryGetValue(
-                            RecordKey(entity.Name, sourceRecord.Id),
-                            out var sourceVariable) ||
-                        !recordVariables.TryGetValue(
-                            RecordKey(relationship.Entity, targetId),
-                            out var targetVariable))
-                    {
-                        throw new InvalidOperationException(
-                            $"C# relationship '{entity.Name}.{relationship.GetNavigationName()}' points to a record that is not present.");
-                    }
-
-                    builder.Append("        ")
-                        .Append(sourceVariable)
-                        .Append('.')
+                    // Workspace validation has already resolved both relationship endpoints.
+                    builder.Append("        model.")
+                        .Append(Id(MetaCSharp.IndexedCollectionName(entity.Name)))
+                        .Append('[').Append(Quote(source.Id)).Append("].")
                         .Append(Id(relationship.GetNavigationName()))
-                        .Append(" = ")
-                        .Append(targetVariable)
-                        .AppendLine(";");
+                        .Append(" = model.")
+                        .Append(Id(MetaCSharp.IndexedCollectionName(model.FindEntity(relationship.Entity)!.Name)))
+                        .Append('[').Append(Quote(targetId)).AppendLine("];");
                 }
             }
         }
@@ -186,6 +159,49 @@ public static class MetaCSharpWriter
                 .Append("> ")
                 .Append(Id(entity.GetListName()))
                 .AppendLine(" { get; set; } = new();");
+            builder.Append("    public RecordCollection<")
+                .Append(Id(entity.Name))
+                .Append("> ")
+                .Append(Id(MetaCSharp.IndexedCollectionName(entity.Name)))
+                .Append(" => new(this, static model => model.")
+                .Append(Id(entity.GetListName()))
+                .AppendLine(", static record => record.Id);");
+            builder.AppendLine();
+        }
+
+        if (entities.Count > 0)
+        {
+            builder.AppendLine(
+                $$"""
+                    public readonly struct RecordCollection<T>(
+                        {{Id(model.Name + "Model")}} model,
+                        global::System.Func<{{Id(model.Name + "Model")}}, List<T>> getRecords,
+                        global::System.Func<T, string> getId) : IReadOnlyList<T>
+                    {
+                        private List<T> Records => getRecords(model);
+
+                        public int Count => Records.Count;
+                        public T this[int index] => Records[index];
+                        public T this[string id]
+                        {
+                            get
+                            {
+                                foreach (var record in Records)
+                                {
+                                    if (global::System.StringComparer.OrdinalIgnoreCase.Equals(getId(record), id))
+                                        return record;
+                                }
+
+                                throw new KeyNotFoundException($"Record '{id}' was not found.");
+                            }
+                        }
+
+                        public void Add(T record) => Records.Add(record);
+                        public IEnumerator<T> GetEnumerator() => Records.GetEnumerator();
+                        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() =>
+                            GetEnumerator();
+                    }
+                """);
         }
 
         builder.AppendLine("}");
@@ -238,14 +254,11 @@ public static class MetaCSharpWriter
     private static void AppendRecord(
         StringBuilder builder,
         GenericEntity entity,
-        GenericRecord record,
-        string variableName)
+        GenericRecord record)
     {
-        builder.Append("        var ")
-            .Append(variableName)
-            .Append(" = new ")
-            .Append(Id(entity.Name))
-            .AppendLine();
+        builder.Append("        model.")
+            .Append(Id(MetaCSharp.IndexedCollectionName(entity.Name)))
+            .AppendLine(".Add(new()");
         builder.AppendLine("        {");
         builder.Append("            Id = ").Append(Quote(record.Id));
         foreach (var property in entity.Properties
@@ -254,7 +267,8 @@ public static class MetaCSharpWriter
         {
             if (record.Values.TryGetValue(property.Name, out var value))
             {
-                builder.Append(",\n            ")
+                builder.AppendLine(",")
+                    .Append("            ")
                     .Append(Id(property.Name))
                     .Append(" = ")
                     .Append(Quote(value));
@@ -262,11 +276,8 @@ public static class MetaCSharpWriter
         }
 
         builder.AppendLine();
-        builder.AppendLine("        };");
+        builder.AppendLine("        });");
     }
-
-    private static string RecordKey(string entityName, string id) =>
-        entityName + "\u001f" + id;
 
     private static IReadOnlyList<GenericRecord> GetRecords(
         GenericInstance instance,
@@ -355,24 +366,6 @@ public static class MetaCSharpWriter
             throw new InvalidOperationException(
                 "C# writer produced code that does not compile. " +
                 string.Join(" | ", errors));
-        }
-    }
-
-    private sealed class FormatterCompatibleWhitespaceRewriter : CSharpSyntaxRewriter
-    {
-        public override SyntaxNode? VisitPostfixUnaryExpression(
-            PostfixUnaryExpressionSyntax node)
-        {
-            var visited = (PostfixUnaryExpressionSyntax)base
-                .VisitPostfixUnaryExpression(node)!;
-            if (!visited.IsKind(SyntaxKind.SuppressNullableWarningExpression))
-            {
-                return visited;
-            }
-
-            return visited
-                .WithOperand(visited.Operand.WithTrailingTrivia())
-                .WithOperatorToken(visited.OperatorToken.WithLeadingTrivia());
         }
     }
 }

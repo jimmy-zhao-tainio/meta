@@ -255,22 +255,33 @@ public static class MetaCSharpReader
                 $"C# metadata must declare one '{model.Name}Instance' type.");
         }
 
-        var factories = roots
-            .SelectMany(root => root.DescendantNodes()
-                .OfType<MethodDeclarationSyntax>())
+        var factories = instanceTypes[0].Members
+            .OfType<MethodDeclarationSyntax>()
             .Where(method =>
-                method.Identifier.ValueText == "CreateBuiltIn" &&
-                method.Parent == instanceTypes[0])
+                method.Identifier.ValueText is "Create" or "CreateBuiltIn")
             .ToArray();
         if (factories.Length != 1 ||
             factories[0].Body == null)
         {
             throw new InvalidDataException(
-                "C# metadata must declare one CreateBuiltIn method body.");
+                "C# metadata must declare one Create or CreateBuiltIn method body.");
         }
 
         var method = factories[0];
-        RequireBuiltInRoot(roots, model, method);
+        var factoryName = method.Identifier.ValueText;
+        if (factoryName == "CreateBuiltIn")
+        {
+            RequireBuiltInRoot(roots, model, method);
+        }
+        else if (!method.Modifiers.Any(SyntaxKind.PublicKeyword) ||
+                 !method.Modifiers.Any(SyntaxKind.StaticKeyword) ||
+                 method.ParameterList.Parameters.Count != 0 ||
+                 ReadSimpleTypeName(method.ReturnType) != model.Name + "Model")
+        {
+            throw new InvalidDataException(
+                $"{model.Name}Instance.Create must be public and static and return {model.Name}Model without parameters.");
+        }
+
         var body = method.Body!;
         var instance = new GenericInstance
         {
@@ -287,7 +298,7 @@ public static class MetaCSharpReader
         if (modelVariables.Length != 1)
         {
             throw new InvalidDataException(
-                $"{model.Name}Instance.CreateBuiltIn must create one {model.Name}Model with CreateEmpty.");
+                $"{model.Name}Instance.{factoryName} must create one {model.Name}Model with CreateEmpty.");
         }
 
         var modelVariable = modelVariables[0];
@@ -318,20 +329,41 @@ public static class MetaCSharpReader
         }
 
         var addedVariables = new HashSet<string>(StringComparer.Ordinal);
+        var recordsByEntity = model.Entities.ToDictionary(
+            entity => entity,
+            _ => new Dictionary<string, GenericRecord>(MetaIdentity.Comparer));
         foreach (var statement in body.Statements.OfType<ExpressionStatementSyntax>())
         {
             if (statement.Expression is InvocationExpressionSyntax invocation &&
-                TryReadModelAdd(invocation, modelVariable, model, out var entity, out var recordVariable))
+                TryReadModelAdd(invocation, modelVariable, model, out var entity, out var argument))
             {
-                if (!recordsByVariable.TryGetValue(recordVariable, out var record) ||
-                    !ReferenceEquals(record.Entity, entity) ||
-                    !addedVariables.Add(recordVariable))
+                GenericRecord record;
+                if (argument is IdentifierNameSyntax recordName &&
+                    recordsByVariable.TryGetValue(recordName.Identifier.ValueText, out var local) &&
+                    ReferenceEquals(local.Entity, entity) &&
+                    addedVariables.Add(recordName.Identifier.ValueText))
+                {
+                    record = local.Record;
+                }
+                else if (argument is BaseObjectCreationExpressionSyntax creation &&
+                         (creation is not ObjectCreationExpressionSyntax explicitCreation ||
+                          MetaName.Comparer.Equals(ReadSimpleTypeName(explicitCreation.Type), entity.Name)))
+                {
+                    record = ReadRecordCreation(creation, entity);
+                }
+                else
                 {
                     throw new InvalidDataException(
-                        $"C# instance adds record variable '{recordVariable}' to an invalid model collection.");
+                        $"C# instance adds invalid record '{argument}' to '{entity.Name}'.");
                 }
 
-                instance.GetOrCreateEntityRecords(entity.Name).Add(record.Record);
+                if (!recordsByEntity[entity].TryAdd(record.Id, record))
+                {
+                    throw new InvalidDataException(
+                        $"C# collection for '{entity.Name}' contains duplicate record ID '{record.Id}'.");
+                }
+
+                instance.GetOrCreateEntityRecords(entity.Name).Add(record);
                 continue;
             }
 
@@ -339,19 +371,21 @@ public static class MetaCSharpReader
             {
                 ReadRelationshipAssignment(
                     assignment,
+                    modelVariable,
+                    model,
                     recordsByVariable,
-                    instance);
+                    recordsByEntity);
                 continue;
             }
 
             throw new InvalidDataException(
-                "C# CreateBuiltIn contains an unsupported expression statement.");
+                $"C# {factoryName} contains an unsupported expression statement.");
         }
 
         if (recordsByVariable.Keys.Any(variable => !addedVariables.Contains(variable)))
         {
             throw new InvalidDataException(
-                "C# CreateBuiltIn declares a record that is not added to the model.");
+                $"C# {factoryName} declares a record that is not added to the model.");
         }
 
         var returns = body.Statements
@@ -362,14 +396,14 @@ public static class MetaCSharpReader
             returnedModel.Identifier.ValueText != modelVariable)
         {
             throw new InvalidDataException(
-                "C# CreateBuiltIn must return the model created by CreateEmpty.");
+                $"C# {factoryName} must return the model created by CreateEmpty.");
         }
 
         return instance;
     }
 
     private static GenericRecord ReadRecordCreation(
-        ObjectCreationExpressionSyntax recordCreation,
+        BaseObjectCreationExpressionSyntax recordCreation,
         GenericEntity entity)
     {
         if (recordCreation.Initializer == null)
@@ -418,41 +452,72 @@ public static class MetaCSharpReader
         string modelVariable,
         GenericModel model,
         out GenericEntity entity,
-        out string recordVariable)
+        out ExpressionSyntax argument)
     {
         entity = null!;
-        recordVariable = string.Empty;
+        argument = null!;
         if (invocation.Expression is not MemberAccessExpressionSyntax add ||
             add.Name.Identifier.ValueText != "Add" ||
             add.Expression is not MemberAccessExpressionSyntax list ||
             list.Expression is not IdentifierNameSyntax modelName ||
             modelName.Identifier.ValueText != modelVariable ||
-            invocation.ArgumentList.Arguments.Count != 1 ||
-            invocation.ArgumentList.Arguments[0].Expression is not IdentifierNameSyntax recordName)
+            invocation.ArgumentList.Arguments.Count != 1)
         {
             return false;
         }
 
-        entity = model.Entities.FirstOrDefault(candidate =>
-            MetaName.Comparer.Equals(candidate.GetListName(), list.Name.Identifier.ValueText))!;
-        if (entity == null)
-        {
+        var collectionName = list.Name.Identifier.ValueText;
+        var indexedEntity = FindIndexedCollection(model, collectionName);
+        entity = indexedEntity ?? model.Entities.FirstOrDefault(candidate =>
+            MetaName.Comparer.Equals(candidate.GetListName(), collectionName)) ??
             throw new InvalidDataException(
-                $"C# model collection '{list.Name.Identifier.ValueText}' is not declared by the model.");
+                $"C# model collection '{collectionName}' is not declared by the model.");
+        argument = invocation.ArgumentList.Arguments[0].Expression;
+        return indexedEntity != null || argument is IdentifierNameSyntax;
+    }
+
+    private static GenericEntity? FindIndexedCollection(GenericModel model, string name) =>
+        model.Entities.FirstOrDefault(candidate =>
+            MetaName.Comparer.Equals(MetaCSharp.IndexedCollectionName(candidate.Name), name));
+
+    private static bool TryReadRecordReference(
+        ExpressionSyntax expression,
+        string modelVariable,
+        GenericModel model,
+        IReadOnlyDictionary<string, (GenericEntity Entity, GenericRecord Record)> recordsByVariable,
+        IReadOnlyDictionary<GenericEntity, Dictionary<string, GenericRecord>> recordsByEntity,
+        out (GenericEntity Entity, GenericRecord Record) reference)
+    {
+        if (expression is IdentifierNameSyntax local)
+        {
+            return recordsByVariable.TryGetValue(local.Identifier.ValueText, out reference);
         }
 
-        recordVariable = recordName.Identifier.ValueText;
-        return true;
+        if (expression is ElementAccessExpressionSyntax indexer &&
+            indexer.Expression is MemberAccessExpressionSyntax collection &&
+            collection.Expression is IdentifierNameSyntax owner &&
+            owner.Identifier.ValueText == modelVariable &&
+            indexer.ArgumentList.Arguments.Count == 1 &&
+            FindIndexedCollection(model, collection.Name.Identifier.ValueText) is { } entity &&
+            recordsByEntity[entity].TryGetValue(ReadString(indexer.ArgumentList.Arguments[0].Expression), out var record))
+        {
+            reference = (entity, record);
+            return true;
+        }
+
+        reference = default;
+        return false;
     }
 
     private static void ReadRelationshipAssignment(
         AssignmentExpressionSyntax assignment,
+        string modelVariable,
+        GenericModel model,
         IReadOnlyDictionary<string, (GenericEntity Entity, GenericRecord Record)> recordsByVariable,
-        GenericInstance instance)
+        IReadOnlyDictionary<GenericEntity, Dictionary<string, GenericRecord>> recordsByEntity)
     {
         if (assignment.Left is not MemberAccessExpressionSyntax member ||
-            member.Expression is not IdentifierNameSyntax sourceName ||
-            !recordsByVariable.TryGetValue(sourceName.Identifier.ValueText, out var source))
+            !TryReadRecordReference(member.Expression, modelVariable, model, recordsByVariable, recordsByEntity, out var source))
         {
             throw new InvalidDataException(
                 "C# relationship assignment must target a declared record.");
@@ -471,8 +536,7 @@ public static class MetaCSharpReader
             return;
         }
 
-        if (assignment.Right is not IdentifierNameSyntax targetName ||
-            !recordsByVariable.TryGetValue(targetName.Identifier.ValueText, out var target) ||
+        if (!TryReadRecordReference(assignment.Right, modelVariable, model, recordsByVariable, recordsByEntity, out var target) ||
             !MetaName.Comparer.Equals(target.Entity.Name, relationship.Entity))
         {
             throw new InvalidDataException(

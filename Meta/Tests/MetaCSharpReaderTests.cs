@@ -4,6 +4,7 @@ using Meta.Operations;
 using Meta.Surfaces.CSharp;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using System.Runtime.Loader;
 
 namespace Meta.Core.Tests;
 
@@ -18,11 +19,19 @@ public sealed class MetaCSharpReaderTests
             Guid.NewGuid().ToString("N"));
         try
         {
-            await WriteSourcesAsync(
-                root,
-                MetaCSharpWriter.Write(WorkspaceTestData.BuildState()));
+            var state = WorkspaceTestData.BuildState();
+            await CSharpWorkspace.CreateAsync(state, root);
+            var source = await File.ReadAllTextAsync(Path.Combine(root, "RoundTrip.meta.cs"));
+            Assert.Contains("RoundTripModel Create()", source);
+            Assert.DoesNotContain("BuiltIn", source);
+            Assert.Contains(
+                "model.Nodes.Add(new()\r\n        {\r\n            Id = \"child\",\r\n",
+                source);
+            Assert.Contains("model.Nodes[\"child\"].Parent = model.Nodes[\"ROOT\"];", source);
             await using (var workspace = await CSharpWorkspace.OpenAsync(root))
             {
+                Assert.Null(InMemoryWorkspaceComparer.FindDifference(
+                    state, await WorkspaceComposition.MaterializeAsync(workspace)));
                 await workspace.ExecuteAsync([
                     new Operation.SetProperty(
                         "Node",
@@ -85,6 +94,146 @@ public sealed class MetaCSharpReaderTests
         Assert.Null(InMemoryWorkspaceComparer.FindDifference(
             state,
             roundTripped));
+    }
+
+    [Fact]
+    public void Write_KeepsRelationshipsStableWhenAnUnrelatedRecordIsAdded()
+    {
+        var state = WorkspaceTestData.BuildState();
+        var before = MetaCSharpWriter.Write(state).Sources["RoundTrip.meta.cs"];
+        var unrelated = new GenericRecord { Id = "ahead-of-child" };
+        unrelated.Values.Add("RequiredText", "Unrelated");
+        state.Instance.GetOrCreateEntityRecords("Node").Add(unrelated);
+        var after = MetaCSharpWriter.Write(state).Sources["RoundTrip.meta.cs"];
+        const string relationship = "model.Nodes[\"child\"].Parent = model.Nodes[\"ROOT\"];";
+        Assert.Contains(relationship, before);
+        Assert.Contains(relationship, after);
+    }
+
+    [Fact]
+    public void CompiledFactory_CreatesIndependentModelsAndLooksUpCurrentListRecords()
+    {
+        var generated = MetaCSharpWriter.Write(WorkspaceTestData.BuildState());
+        var probe = """
+            using System;
+            using System.Collections.Generic;
+            using RoundTrip;
+
+            public static class Probe
+            {
+                public static void Run()
+                {
+                    var first = RoundTripInstance.Create();
+                    var second = RoundTripInstance.Create();
+                    Check(!ReferenceEquals(first, second) && !ReferenceEquals(first.Nodes["child"], second.Nodes["child"]));
+                    var root = first.Nodes["rOoT"];
+                    Check(ReferenceEquals(root, first.Nodes["child"].Parent));
+                    Check(ReferenceEquals(second.Nodes["Root"], second.Nodes["child"].Parent));
+
+                    var view = first.Nodes;
+                    root.Id = "renamed";
+                    Missing(view, "Root");
+                    Check(ReferenceEquals(root, view["RENAMED"]));
+                    first.NodeList.Remove(root);
+                    Missing(view, "renamed");
+                    var added = new Node { Id = "added", RequiredText = "Added" };
+                    first.NodeList.Insert(0, added);
+                    Check(ReferenceEquals(added, view["ADDED"]));
+                    view.Add(root);
+                    Check(first.NodeList.Contains(root));
+
+                    var replacement = new List<Node> { added };
+                    first.NodeList = replacement;
+                    Check(ReferenceEquals(added, first.Nodes["added"]));
+                    Missing(view, "renamed");
+                    view.Add(root);
+                    Check(ReferenceEquals(root, first.Nodes["renamed"]));
+                    Check(ReferenceEquals(first.NodeList, replacement));
+                    Check(second.Nodes["ROOT"].Id == "Root");
+                }
+
+                private static void Missing(RoundTripModel.RecordCollection<Node> collection, string id)
+                {
+                    try { _ = collection[id]; }
+                    catch (KeyNotFoundException) { return; }
+                    throw new InvalidOperationException($"Unexpected record {id}");
+                }
+
+                private static void Check(bool result)
+                {
+                    if (!result) throw new InvalidOperationException("Compiled factory invariant failed.");
+                }
+            }
+            """;
+        var compilation = Compile(generated).AddSyntaxTrees(CSharpSyntaxTree.ParseText(probe));
+        using var image = new MemoryStream();
+        var result = compilation.Emit(image);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        image.Position = 0;
+        var context = new AssemblyLoadContext(nameof(CompiledFactory_CreatesIndependentModelsAndLooksUpCurrentListRecords), isCollectible: true);
+        try
+        {
+            var assembly = context.LoadFromStream(image);
+            assembly.GetType("Probe", throwOnError: true)!.GetMethod("Run")!.CreateDelegate<Action>()();
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    [Fact]
+    public async Task CSharpWorkspace_OpensLegacyBuiltInFactory()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "meta-csharp-workspace-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            await WriteSourcesAsync(root, new MetaCSharp(new Dictionary<string, string>
+            {
+                ["Legacy.meta.cs"] = """
+                    #nullable enable
+                    using System.Collections.Generic;
+                    namespace Legacy;
+
+                    public sealed partial class Node
+                    {
+                        public string Id { get; set; } = null!;
+                        public Node? Parent { get; set; }
+                    }
+
+                    public sealed partial class LegacyModel
+                    {
+                        public static LegacyModel CreateEmpty() => new();
+                        public List<Node> NodeList { get; set; } = new();
+                    }
+
+                    public static partial class LegacyInstance
+                    {
+                        private static readonly LegacyModel _builtIn = CreateBuiltIn();
+                        public static LegacyModel BuiltIn => _builtIn;
+
+                        public static LegacyModel CreateBuiltIn()
+                        {
+                            var model = LegacyModel.CreateEmpty();
+                            var record0 = new Node { Id = "child" };
+                            model.NodeList.Add(record0);
+                            var record1 = new Node { Id = "parent" };
+                            model.NodeList.Add(record1);
+                            record0.Parent = record1;
+                            return model;
+                        }
+                    }
+                    """
+            }));
+            await using var workspace = await CSharpWorkspace.OpenAsync(root);
+            var child = await workspace.ReadRecordAsync("Node", "child");
+            Assert.NotNull(child);
+            Assert.Equal("parent", child.RelationshipIds["ParentId"]);
+        }
+        finally
+        {
+            DeleteDirectory(root);
+        }
     }
 
     [Fact]
@@ -269,6 +418,13 @@ public sealed class MetaCSharpReaderTests
 
     private static void AssertCompiles(MetaCSharp csharp)
     {
+        var errors = Compile(csharp).GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        Assert.Empty(errors);
+    }
+
+    private static CSharpCompilation Compile(MetaCSharp csharp)
+    {
         var platformAssemblies =
             AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
             ?? throw new InvalidOperationException(
@@ -281,22 +437,12 @@ public sealed class MetaCSharpReaderTests
             .Select(source => CSharpSyntaxTree.ParseText(
                 source.Value,
                 path: source.Key));
-        var compilation = CSharpCompilation.Create(
+        return CSharpCompilation.Create(
             "GeneratedMetadata",
             syntaxTrees,
             references,
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary));
-        var errors = compilation.GetDiagnostics()
-            .Where(diagnostic =>
-                diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-
-        Assert.True(
-            errors.Length == 0,
-            string.Join(
-                Environment.NewLine,
-                errors.Select(error => error.ToString())));
     }
 
     private static int Count(string source, string value)

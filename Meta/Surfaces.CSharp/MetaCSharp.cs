@@ -13,4 +13,6 @@ public sealed class MetaCSharp
     }
 
     public IReadOnlyDictionary<string, string> Sources { get; }
+
+    internal static string IndexedCollectionName(string entityName) => entityName + "s";
 }

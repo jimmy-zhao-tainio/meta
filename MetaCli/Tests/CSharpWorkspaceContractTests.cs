@@ -24,8 +24,9 @@ public sealed class CSharpWorkspaceContractTests
         Assert.Contains("CreateEmpty()", source);
         Assert.Contains("List<Application> ApplicationList", source);
         Assert.Contains("MetaCliInstance", source);
-        Assert.Contains("CreateBuiltIn()", source);
-        Assert.Contains("BuiltIn", source);
+        Assert.Contains("MetaCliModel Create()", source);
+        Assert.Contains("model.Applications.Add(new()", source);
+        Assert.DoesNotContain("BuiltIn", source);
 
         var readState = MetaCSharpReader.Read(csharp);
         var consumed = TypedWorkspaceModelMapper.FromInMemoryWorkspace(
