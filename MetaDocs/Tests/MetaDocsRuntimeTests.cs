@@ -2529,6 +2529,46 @@ public sealed class MetaDocsRuntimeTests
         }
     }
 
+    [Fact]
+    public void NarrativeMarkdownPreservesCommandTokensAndRendersSafeLinksAndTableCells()
+    {
+        var model = MetaDocsModel.CreateEmpty();
+        var reference = AddPublicReferenceTree(model);
+        new MetaDocsQueryService().UpsertDescription(model,
+            new MetaDocsSubjectSelector(Subject: reference.MetaOverview.Id),
+            "Guide", "Narrative syntax", """
+            ## Run examples
+
+            Use {env:DEMO_SQL} with [the guide](https://example.org/a(b)).
+            Keep <button> and [unsafe](javascript:alert(1)) as text.
+
+            | Optional | Command |
+            | --- | ---: |
+            || `a < b` |
+
+            3. **Run** the query.
+            4. Read the result.
+
+            ~~~sql
+            select '<x>&';
+            ~~~
+            """);
+
+        var html = new MetametabiDocsSiteRenderer().RenderSite(model);
+        Assert.Contains("<h2 id=\"run-examples\">Run examples</h2>", html);
+        Assert.Contains("Use {env:DEMO_SQL} with <a href=\"https://example.org/a(b)\">the guide</a>", html);
+        Assert.Contains("&lt;button&gt; and [unsafe](javascript:alert(1))", html);
+        Assert.DoesNotContain("href=\"javascript:", html);
+        Assert.Contains("<td></td>\n<td style=\"text-align: right;\"><code>a &lt; b</code></td>", html);
+        Assert.Contains("<ol start=\"3\">\n<li><strong>Run</strong> the query.</li>", html);
+        Assert.Contains("<pre><code class=\"language-sql\">select '&lt;x&gt;&amp;';\n</code></pre>", html);
+
+        var browse = new MetaDocsBrowseService().Browse(model, "meta/overview").Text;
+        Assert.Contains("Use {env:DEMO_SQL} with the guide (https://example.org/a(b))", browse);
+        Assert.Contains("3. Run the query.", browse);
+        Assert.Contains("select '<x>&';", browse);
+    }
+
     private static PublicReferenceSubjects AddPublicReferenceTree(MetaDocsModel model)
     {
         var authoring = new MetaDocsAuthoringService();
