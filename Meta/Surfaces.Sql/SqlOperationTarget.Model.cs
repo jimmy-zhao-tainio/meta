@@ -13,9 +13,10 @@ internal sealed partial class SqlOperationTarget
             $"""
             CREATE TABLE {Table(name)}
             (
-                [Id] {IdentitySqlType} NOT NULL,
+                [Id] {IdentitySqlType} NOT NULL CHECK ({SqlWorkspaceContract.IdentityCheckExpression}),
+                {ComputedKeyDeclaration("Id", isNullable: false)},
                 CONSTRAINT {Quote(SqlWorkspaceNames.PrimaryKey(name))}
-                    PRIMARY KEY CLUSTERED ([Id])
+                    PRIMARY KEY CLUSTERED ({Quote(SqlWorkspaceContract.KeyColumn("Id"))})
             );
             """);
     }
@@ -168,10 +169,11 @@ internal sealed partial class SqlOperationTarget
                 continue;
             }
 
-            RenameColumn(
-                plan.NewSourceName,
-                plan.Relationship.ColumnName,
-                plan.NewColumnName);
+            var stagedConstraint = constraintRenames.Single(rename =>
+                MetaName.Comparer.Equals(rename.CurrentName, plan.Relationship.ConstraintName)).TemporaryName;
+            DropForeignKey(plan.NewSourceName, plan.Relationship.ColumnName, stagedConstraint);
+            RenameColumn(plan.NewSourceName, plan.Relationship.ColumnName, plan.NewColumnName);
+            AddForeignKey(plan.NewSourceName, plan.NewTargetName, plan.NewColumnName, plan.Relationship.IsNullable, stagedConstraint);
         }
 
         foreach (var constraint in constraintRenames)
@@ -322,7 +324,7 @@ internal sealed partial class SqlOperationTarget
             }
         }
 
-        AddForeignKey(sourceName, targetName, relationshipName);
+        AddForeignKey(sourceName, targetName, relationshipName, !operation.IsRequired);
     }
 
     private void Apply(Operation.RemoveRelationship operation)
@@ -330,8 +332,7 @@ internal sealed partial class SqlOperationTarget
         var relationship = RequireRelationship(
             operation.SourceEntityName,
             operation.Name);
-        Execute(
-            $"ALTER TABLE {Table(relationship.SourceEntityName)} DROP CONSTRAINT {Quote(relationship.ConstraintName)};");
+        DropForeignKey(relationship.SourceEntityName, relationship.ColumnName, relationship.ConstraintName);
         Execute(
             $"ALTER TABLE {Table(relationship.SourceEntityName)} DROP COLUMN {Quote(relationship.ColumnName)};");
     }
@@ -382,20 +383,19 @@ internal sealed partial class SqlOperationTarget
             sourceName,
             relationship.TargetEntityName,
             newColumnName);
-        var constraintRename = PlanConstraintRenames(
-                (relationship.ConstraintName, newConstraintName))
-            .Single();
+        if (!MetaName.Comparer.Equals(relationship.ConstraintName, newConstraintName) &&
+            SchemaObjectExists(newConstraintName))
+        {
+            throw new InvalidOperationException(
+                $"SQL object '{newConstraintName}' already exists in schema '{_schema}'.");
+        }
         var oldColumnName = relationship.ColumnName;
-        RenameConstraint(
-            constraintRename.CurrentName,
-            constraintRename.TemporaryName);
+        DropForeignKey(sourceName, oldColumnName, relationship.ConstraintName);
         RenameColumn(
             sourceName,
             oldColumnName,
             newColumnName);
-        RenameConstraint(
-            constraintRename.TemporaryName,
-            constraintRename.FinalName);
+        AddForeignKey(sourceName, relationship.TargetEntityName, newColumnName, relationship.IsNullable);
         return new RenameRelationshipResult(
             sourceName,
             relationship.TargetEntityName,
@@ -441,8 +441,7 @@ internal sealed partial class SqlOperationTarget
                 $"Relationship '{sourceName}.{newColumnName}' conflicts with an existing member.");
         }
 
-        Execute(
-            $"ALTER TABLE {Table(sourceName)} DROP CONSTRAINT {Quote(relationship.ConstraintName)};");
+        DropForeignKey(sourceName, relationship.ColumnName, relationship.ConstraintName);
         if (!string.Equals(
                 relationship.ColumnName,
                 newColumnName,
@@ -457,7 +456,8 @@ internal sealed partial class SqlOperationTarget
         AddForeignKey(
             sourceName,
             targetName,
-            newColumnName);
+            newColumnName,
+            relationship.IsNullable);
     }
 
     private void Apply(Operation.SetRelationshipRequired operation)
@@ -492,27 +492,50 @@ internal sealed partial class SqlOperationTarget
                 IdentityParameter("@targetId", targetId));
         }
 
-        Execute(
-            $"ALTER TABLE {Table(relationship.SourceEntityName)} " +
-            $"ALTER COLUMN {Quote(relationship.ColumnName)} {IdentitySqlType} " +
-            (operation.IsRequired ? "NOT NULL;" : "NULL;"));
+        SetRelationshipNullability(relationship, isNullable: !operation.IsRequired);
     }
+
+    private void SetRelationshipNullability(SqlRelationship relationship, bool isNullable)
+    {
+        if (relationship.IsNullable == isNullable)
+        {
+            return;
+        }
+        DropForeignKey(relationship.SourceEntityName, relationship.ColumnName, relationship.ConstraintName);
+        Execute(
+            $"ALTER TABLE {Table(relationship.SourceEntityName)} ALTER COLUMN {Quote(relationship.ColumnName)} " +
+            $"{IdentitySqlType} {(isNullable ? "NULL" : "NOT NULL")};");
+        AddForeignKey(relationship.SourceEntityName, relationship.TargetEntityName, relationship.ColumnName, isNullable, relationship.ConstraintName);
+    }
+
+    private void DropForeignKey(string sourceName, string logicalColumn, string constraintName)
+    {
+        Execute($"ALTER TABLE {Table(sourceName)} DROP CONSTRAINT {Quote(constraintName)};");
+        Execute($"ALTER TABLE {Table(sourceName)} DROP COLUMN {Quote(SqlWorkspaceContract.KeyColumn(logicalColumn))};");
+    }
+
+    private static string ComputedKeyDeclaration(string column, bool isNullable) =>
+        $"{Quote(SqlWorkspaceContract.KeyColumn(column))} AS {SqlWorkspaceContract.KeyExpression(Quote(column))}" +
+        (isNullable ? " PERSISTED" : " PERSISTED NOT NULL");
 
     private void AddForeignKey(
         string sourceName,
         string targetName,
-        string relationshipName)
+        string relationshipName,
+        bool isNullable,
+        string? constraintName = null)
     {
-        var constraintName = SqlWorkspaceNames.ForeignKey(
+        constraintName ??= SqlWorkspaceNames.ForeignKey(
             sourceName,
             targetName,
             relationshipName);
+        Execute($"ALTER TABLE {Table(sourceName)} ADD {ComputedKeyDeclaration(relationshipName, isNullable)};");
         Execute(
             $"""
             ALTER TABLE {Table(sourceName)} WITH CHECK
             ADD CONSTRAINT {Quote(constraintName)}
-                FOREIGN KEY ({Quote(relationshipName)})
-                REFERENCES {Table(targetName)} ([Id]);
+                FOREIGN KEY ({Quote(SqlWorkspaceContract.KeyColumn(relationshipName))})
+                REFERENCES {Table(targetName)} ({Quote(SqlWorkspaceContract.KeyColumn("Id"))});
             """);
     }
 

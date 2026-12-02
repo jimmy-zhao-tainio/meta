@@ -1155,6 +1155,34 @@ public sealed partial class CliStrictModeTests
     }
 
     [Fact]
+    public async Task BulkInsert_PreservesCaseDistinctIdsAndMatchesForeignKeyValuesExactly()
+    {
+        var directory = Directory.CreateTempSubdirectory("meta-bulk-case-");
+        try
+        {
+            await XmlWorkspaceWriter.WriteNewAsync(WorkspaceTestData.BuildState(), directory.FullName);
+            var inserted = await RunCliWithStandardInputAsync(
+                "Id\tRequiredText\tParentId\nfirst-child\tfirst\tM\u00e5nad\nsecond-child\tsecond\tM\u00c5NAD\nM\u00e5nad\tmixed\t\nM\u00c5NAD\tupper\t\n",
+                "bulk-insert", "Node", "--from", "tsv", "--stdin", "--workspace", directory.FullName);
+            Assert.True(inserted.ExitCode == 0, inserted.CombinedOutput);
+            var updated = await RunCliWithStandardInputAsync(
+                "ParentId\tRequiredText\nM\u00c5NAD\tchanged\n",
+                "bulk-insert", "Node", "--key", "ParentId", "--from", "tsv", "--stdin", "--workspace", directory.FullName);
+            Assert.True(updated.ExitCode == 0, updated.CombinedOutput);
+            await using var saved = await XmlWorkspaceReader.OpenAsync(directory.FullName);
+            var rows = saved.Instance.GetOrCreateEntityRecords("Node").ToDictionary(row => row.Id, StringComparer.Ordinal);
+            Assert.Equal("mixed", rows["M\u00e5nad"].Values["RequiredText"]);
+            Assert.Equal("upper", rows["M\u00c5NAD"].Values["RequiredText"]);
+            Assert.Equal("first", rows["first-child"].Values["RequiredText"]);
+            Assert.Equal("changed", rows["second-child"].Values["RequiredText"]);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task BulkInsert_StandardInput_NormalizesLeadingBom()
     {
         var workspaceRoot = CreateTempWorkspaceFromSamples();

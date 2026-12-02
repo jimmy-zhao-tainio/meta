@@ -200,7 +200,8 @@ public static class InstanceXmlCodec
         var listElement = new XElement(modelEntity.GetListName());
         root.Add(listElement);
 
-        foreach (var record in records.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
+        foreach (var record in records.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(item => item.Id, StringComparer.Ordinal))
         {
             var recordId = MetaIdentity.Require(
                 record.Id,

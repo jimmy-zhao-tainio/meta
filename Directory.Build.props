@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <MetaSqlClientVersion>7.1.2</MetaSqlClientVersion>
-    <MetaFoundationPackageVersion Condition="'$(MetaFoundationPackageVersion)' == ''">0.1.0-internal.23</MetaFoundationPackageVersion>
+    <MetaFoundationPackageVersion Condition="'$(MetaFoundationPackageVersion)' == ''">0.1.0-internal.24</MetaFoundationPackageVersion>
     <MetaInternalPackageVersion Condition="'$(MetaInternalPackageVersion)' == ''">$(MetaFoundationPackageVersion)</MetaInternalPackageVersion>
     <Version Condition="'$(Version)' == ''">$(MetaInternalPackageVersion)</Version>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(MetaInternalPackageVersion)</PackageVersion>

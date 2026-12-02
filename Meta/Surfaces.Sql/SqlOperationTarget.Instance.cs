@@ -69,7 +69,7 @@ internal sealed partial class SqlOperationTarget
         var id = MetaIdentity.Require(operation.Id, "Record Id.");
         RequireOneRow(
             Execute(
-                $"DELETE FROM {Table(entityName)} WHERE [Id] = @id;",
+                $"DELETE FROM {Table(entityName)} WHERE {RecordIdPredicate};",
                 IdentityParameter("@id", id)),
             entityName,
             id);
@@ -88,14 +88,14 @@ internal sealed partial class SqlOperationTarget
         var relationshipValueCount = inbound.Sum(relationship =>
             Count(
                 $"SELECT COUNT_BIG(1) FROM {Table(relationship.SourceEntityName)} " +
-                $"WHERE {Quote(relationship.ColumnName)} = @id;",
+                $"WHERE {Quote(SqlWorkspaceContract.KeyColumn(relationship.ColumnName))} = {SqlWorkspaceContract.KeyExpression("@id")};",
                 IdentityParameter("@id", id)));
 
         if (MetaIdentity.Comparer.Equals(id, newId))
         {
             RequireOneRow(
                 Execute(
-                    $"UPDATE {Table(entityName)} SET [Id] = @newId WHERE [Id] = @id;",
+                    $"UPDATE {Table(entityName)} SET [Id] = @newId WHERE {RecordIdPredicate};",
                     IdentityParameter("@newId", newId),
                     IdentityParameter("@id", id)),
                 entityName,
@@ -120,7 +120,7 @@ internal sealed partial class SqlOperationTarget
             INSERT INTO {Table(entityName)} ({string.Join(", ", targetColumns)})
             SELECT {string.Join(", ", sourceValues)}
             FROM {Table(entityName)}
-            WHERE [Id] = @id;
+            WHERE {RecordIdPredicate};
             """,
             IdentityParameter("@newId", newId),
             IdentityParameter("@id", id));
@@ -131,14 +131,14 @@ internal sealed partial class SqlOperationTarget
             Execute(
                 $"UPDATE {Table(relationship.SourceEntityName)} " +
                 $"SET {Quote(relationship.ColumnName)} = @newId " +
-                $"WHERE {Quote(relationship.ColumnName)} = @id;",
+                $"WHERE {Quote(SqlWorkspaceContract.KeyColumn(relationship.ColumnName))} = {SqlWorkspaceContract.KeyExpression("@id")};",
                 IdentityParameter("@newId", newId),
                 IdentityParameter("@id", id));
         }
 
         RequireOneRow(
             Execute(
-                $"DELETE FROM {Table(entityName)} WHERE [Id] = @id;",
+                $"DELETE FROM {Table(entityName)} WHERE {RecordIdPredicate};",
                 IdentityParameter("@id", id)),
             entityName,
             id);
@@ -161,7 +161,7 @@ internal sealed partial class SqlOperationTarget
         RequireProperty(entityName, propertyName);
         RequireOneRow(
             Execute(
-                $"UPDATE {Table(entityName)} SET {Quote(propertyName)} = @value WHERE [Id] = @id;",
+                $"UPDATE {Table(entityName)} SET {Quote(propertyName)} = @value WHERE {RecordIdPredicate};",
                 TextParameter(
                     "@value",
                     operation.Value ?? throw new InvalidOperationException(
@@ -183,7 +183,7 @@ internal sealed partial class SqlOperationTarget
         RequireProperty(entityName, propertyName);
         RequireOneRow(
             Execute(
-                $"UPDATE {Table(entityName)} SET {Quote(propertyName)} = NULL WHERE [Id] = @id;",
+                $"UPDATE {Table(entityName)} SET {Quote(propertyName)} = NULL WHERE {RecordIdPredicate};",
                 IdentityParameter("@id", id)),
             entityName,
             id);
@@ -209,7 +209,7 @@ internal sealed partial class SqlOperationTarget
 
         RequireOneRow(
             Execute(
-                $"UPDATE {Table(entityName)} SET {Quote(relationship.ColumnName)} = @targetId WHERE [Id] = @id;",
+                $"UPDATE {Table(entityName)} SET {Quote(relationship.ColumnName)} = @targetId WHERE {RecordIdPredicate};",
                 IdentityParameter("@targetId", targetId),
                 IdentityParameter("@id", id)),
             entityName,
@@ -227,7 +227,7 @@ internal sealed partial class SqlOperationTarget
             operation.RelationshipName);
         RequireOneRow(
             Execute(
-                $"UPDATE {Table(entityName)} SET {Quote(relationship.ColumnName)} = NULL WHERE [Id] = @id;",
+                $"UPDATE {Table(entityName)} SET {Quote(relationship.ColumnName)} = NULL WHERE {RecordIdPredicate};",
                 IdentityParameter("@id", id)),
             entityName,
             id);

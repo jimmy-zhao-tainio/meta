@@ -21,45 +21,68 @@ public sealed class SqlXmlIsomorphicRoundTripTests
     private static readonly SemaphoreSlim TypedSqlWorkspaceGate = new(1, 1);
 
     [Fact]
-    public async Task SqlTextKeyLookupAndMutationRejectUnrepresentableIds()
+    public async Task LongUnicodeForeignKeys_RoundTripThroughManualSqlXmlAndCSharp()
     {
         var server = await ResolveSqlTestConnectionStringAsync()
-            ?? throw new InvalidOperationException("SQL Server is required for the identity boundary test.");
+            ?? throw new InvalidOperationException("SQL Server is required for this test.");
         var database = "MetaKey" + Guid.NewGuid().ToString("N");
         var connection = new SqlConnectionStringBuilder(server) { InitialCatalog = database }.ConnectionString;
         var state = WorkspaceTestData.BuildState();
         state.Model.Name = database;
         state.Instance.ModelName = database;
-        var records = state.Instance.GetOrCreateEntityRecords("Node");
-        var boundary = new string('x', 450);
-        records[0].Id = boundary;
-        records[1].RelationshipIds["ParentId"] = boundary;
+        var parent = new string('x', 5100) + "M\u00e5nad\U00010428";
+        var variant = parent.Replace("M\u00e5nad", "M\u00c5NAD", StringComparison.Ordinal);
+        var decomposed = parent.Replace("\u00e5", "a\u030a", StringComparison.Ordinal);
+        var directory = Directory.CreateTempSubdirectory("meta-key-roundtrip-");
         try
         {
             await SqlWorkspace.CreateAsync(connection, state);
-            await using (var workspace = await SqlWorkspace.OpenAsync(connection))
+            await using (var sql = new SqlConnection(connection))
             {
-                Assert.Equal(boundary, (await workspace.ReadRecordAsync("Node", boundary))?.Id);
-                Assert.Null(await workspace.ReadRecordAsync("Node", boundary.ToUpperInvariant()));
-                Assert.Null(await workspace.ReadRecordAsync("Node", "\uff43hild"));
-                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-                    await workspace.ReadRecordAsync("Node", boundary + "y"));
-
-                await Assert.ThrowsAsync<MetaOperationException>(async () =>
-                    await workspace.ExecuteAsync([
-                        new Operation.SetProperty("Node", "child", "RequiredText", "Should roll back"),
-                        new Operation.SetRelationship("Node", "child", "Parent", boundary + "y"),
-                    ]));
+                await sql.OpenAsync();
+                using var command = sql.CreateCommand();
+                command.Parameters.Add("@parent", System.Data.SqlDbType.NVarChar, -1).Value = parent;
+                command.Parameters.Add("@variant", System.Data.SqlDbType.NVarChar, -1).Value = variant;
+                command.Parameters.Add("@decomposed", System.Data.SqlDbType.NVarChar, -1).Value = decomposed;
+                command.CommandText = """
+                    INSERT dbo.Node (Id, RequiredText) SELECT id, N'Parent' FROM (VALUES (@parent),(@variant),(@decomposed)) v(id);
+                    UPDATE dbo.Node SET ParentId = @variant WHERE Id = N'child';
+                    SELECT COUNT_BIG(*) FROM dbo.Node c JOIN dbo.Node p ON c.ParentId = p.Id WHERE c.Id = N'child';
+                    """;
+                Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+                command.CommandText = "UPDATE dbo.Node SET ParentId = @variant + N'?' WHERE Id = N'child';";
+                var orphan = await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync());
+                Assert.Equal(547, orphan.Number);
             }
 
+            var xmlPath = Path.Combine(directory.FullName, "xml");
+            var csharpPath = Path.Combine(directory.FullName, "csharp");
+            await using (var original = await SqlWorkspace.OpenAsync(connection))
+            {
+                foreach (var id in new[] { parent, variant, decomposed })
+                    Assert.Equal(id, (await original.ReadRecordAsync("Node", id))?.Id);
+                Assert.Equal(variant, (await original.ReadRecordAsync("Node", "child"))!.RelationshipIds["ParentId"]);
+                await XmlWorkspaceWriter.WriteNewAsync(await WorkspaceComposition.MaterializeAsync(original), xmlPath);
+            }
+
+            await using (var xml = await XmlWorkspaceReader.OpenAsync(xmlPath))
+                await CSharpWorkspace.CreateAsync(await WorkspaceComposition.MaterializeAsync(xml), csharpPath);
+            await DropDatabaseIfExistsAsync(server, database);
+            await using (var csharp = await CSharpWorkspace.OpenAsync(csharpPath))
+                await SqlWorkspace.CreateAsync(connection, await WorkspaceComposition.MaterializeAsync(csharp));
+
             await using var reopened = await SqlWorkspace.OpenAsync(connection);
+            Assert.Equal(5L, await reopened.CountRecordsAsync("Node"));
+            foreach (var id in new[] { parent, variant, decomposed })
+                Assert.Equal(id, (await reopened.ReadRecordAsync("Node", id))?.Id);
             var child = await reopened.ReadRecordAsync("Node", "child");
             Assert.Equal("Child", child!.Values["RequiredText"]);
-            Assert.Equal(boundary, child.RelationshipIds["ParentId"]);
+            Assert.Equal(variant, child.RelationshipIds["ParentId"]);
         }
         finally
         {
             await DropDatabaseIfExistsAsync(server, database);
+            directory.Delete(recursive: true);
         }
     }
 
@@ -1094,7 +1117,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 SqlWorkspaceNames.ForeignKey(
                     "Source",
                     "RenamedNode",
-                    "RenamedNodeId"));
+                    "RenamedNodeId"), recreated: true);
             AssertConstraintPreserved(
                 before,
                 "Legacy_Source_Owner_FK",
@@ -1185,7 +1208,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 before,
                 originalConstraintName,
                 renamedCatalog,
-                caseOnlyConstraintName);
+                caseOnlyConstraintName, recreated: true);
 
             SqlOperations.Execute(
                 connectionString,
@@ -1207,7 +1230,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 renamedCatalog,
                 caseOnlyConstraintName,
                 roleRenamedCatalog,
-                renamedConstraintName);
+                renamedConstraintName, recreated: true);
 
             SqlOperations.Execute(
                 connectionString,
@@ -1261,11 +1284,11 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 databaseName);
             await ExecuteSqlAsync(
                 connectionString,
-                """
+                $"""
                 CREATE TABLE [dbo].[PK_Target]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    CONSTRAINT [PK_PK_Target] PRIMARY KEY ([Id])
+                    {FixtureIdColumns},
+                    CONSTRAINT [PK_PK_Target] PRIMARY KEY ([$Id])
                 );
                 """);
             var before = await MetaSqlReader.ReadAsync(connectionString, "dbo");
@@ -1311,16 +1334,16 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 $"""
                 CREATE TABLE [{oldTarget}]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    CONSTRAINT [Legacy_Target_PK] PRIMARY KEY ([Id])
+                    {FixtureIdColumns},
+                    CONSTRAINT [Legacy_Target_PK] PRIMARY KEY ([$Id])
                 );
                 CREATE TABLE [{sourceName}]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    [RoleId] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
-                    CONSTRAINT [Legacy_Source_PK] PRIMARY KEY ([Id]),
+                    {FixtureIdColumns},
+                    {FixtureReferenceColumns("RoleId", required: false)},
+                    CONSTRAINT [Legacy_Source_PK] PRIMARY KEY ([$Id]),
                     CONSTRAINT [Legacy_Source_Role_FK]
-                        FOREIGN KEY ([RoleId]) REFERENCES [dbo].[{oldTarget}] ([Id])
+                        FOREIGN KEY ([$RoleId]) REFERENCES [dbo].[{oldTarget}] ([$Id])
                 );
                 """,
                 string.Empty);
@@ -1367,7 +1390,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 SqlWorkspaceNames.ForeignKey(
                     sourceName,
                     newTarget,
-                    "AnotherRoleId"));
+                    "AnotherRoleId"), recreated: true);
         }
         finally
         {
@@ -1391,20 +1414,20 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             await RecreateDatabaseFromSqlAsync(
                 baseConnectionString,
                 databaseName,
-                """
+                $"""
                 CREATE TABLE [dbo].[Parent]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    CONSTRAINT [PK_Parent] PRIMARY KEY ([Id])
+                    {FixtureIdColumns},
+                    CONSTRAINT [PK_Parent] PRIMARY KEY ([$Id])
                 );
                 CREATE TABLE [dbo].[Child]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    {FixtureIdColumns},
                     [Parent] NVARCHAR(MAX) NULL,
-                    [ParentId] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
-                    CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
+                    {FixtureReferenceColumns("ParentId", required: false)},
+                    CONSTRAINT [PK_Child] PRIMARY KEY ([$Id]),
                     CONSTRAINT [FK_Child_Parent]
-                        FOREIGN KEY ([ParentId]) REFERENCES [dbo].[Parent] ([Id])
+                        FOREIGN KEY ([$ParentId]) REFERENCES [dbo].[Parent] ([$Id])
                 );
                 """,
                 string.Empty);
@@ -1468,20 +1491,28 @@ public sealed class SqlXmlIsomorphicRoundTripTests
         }
     }
 
+    // Hand-authored SQL is an independent fixture for the catalog reader.
+    private const string FixtureIdColumns =
+        "[Id] NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2 NOT NULL " +
+        "CHECK (DATALENGTH([Id]) > 0 AND DATALENGTH([Id]) = DATALENGTH(RTRIM([Id]))), " +
+        "[$Id] AS CONVERT(binary(32), HASHBYTES('SHA2_256', [Id])) PERSISTED NOT NULL";
+
+    private static string FixtureReferenceColumns(string name, bool required) =>
+        $"[{name}] NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2 {(required ? "NOT NULL" : "NULL")}, " +
+        $"[${name}] AS CONVERT(binary(32), HASHBYTES('SHA2_256', [{name}])) PERSISTED" +
+        (required ? " NOT NULL" : "");
+
     public static IEnumerable<object[]> UnmodeledSqlBehaviorCases()
     {
-        const string identity =
-            "NVARCHAR(450) COLLATE Latin1_General_100_BIN2";
-
         yield return
         [
             $"""
              CREATE TABLE [dbo].[Item]
              (
-                 [Id] {identity} NOT NULL,
+                 {FixtureIdColumns},
                  [Name] NVARCHAR(MAX) NULL
                      CONSTRAINT [DF_Item_Name] DEFAULT N'unknown',
-                 CONSTRAINT [PK_Item] PRIMARY KEY ([Id])
+                 CONSTRAINT [PK_Item] PRIMARY KEY ([$Id])
              );
              """,
             "has a default constraint",
@@ -1491,10 +1522,10 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             $"""
              CREATE TABLE [dbo].[Item]
              (
-                 [Id] {identity} NOT NULL,
+                 {FixtureIdColumns},
                  [Name] NVARCHAR(MAX) NULL,
                  [DisplayName] AS CAST([Name] AS NVARCHAR(MAX)),
-                 CONSTRAINT [PK_Item] PRIMARY KEY ([Id])
+                 CONSTRAINT [PK_Item] PRIMARY KEY ([$Id])
              );
              """,
             "is computed",
@@ -1504,9 +1535,9 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             $"""
              CREATE TABLE [dbo].[Item]
              (
-                 [Id] {identity} NOT NULL,
+                 {FixtureIdColumns},
                  [Name] NVARCHAR(MAX) NULL,
-                 CONSTRAINT [PK_Item] PRIMARY KEY ([Id]),
+                 CONSTRAINT [PK_Item] PRIMARY KEY ([$Id]),
                  CONSTRAINT [CK_Item_Name] CHECK ([Name] <> N'forbidden')
              );
              """,
@@ -1517,9 +1548,9 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             $"""
              CREATE TABLE [dbo].[Item]
              (
-                 [Id] {identity} NOT NULL,
+                 {FixtureIdColumns},
                  [Name] NVARCHAR(MAX) NULL,
-                 CONSTRAINT [PK_Item] PRIMARY KEY ([Id])
+                 CONSTRAINT [PK_Item] PRIMARY KEY ([$Id])
              );
              EXEC(N'CREATE TRIGGER [dbo].[TR_Item]
                  ON [dbo].[Item]
@@ -1536,9 +1567,9 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             $"""
              CREATE TABLE [dbo].[Item]
              (
-                 [Id] {identity} NOT NULL,
-                 [Name] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
-                 CONSTRAINT [PK_Item] PRIMARY KEY ([Id]),
+                 {FixtureIdColumns},
+                 [Name] NVARCHAR(64) NULL,
+                 CONSTRAINT [PK_Item] PRIMARY KEY ([$Id]),
                  CONSTRAINT [UQ_Item_Name] UNIQUE ([Name])
              );
              """,
@@ -1549,17 +1580,17 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             $"""
              CREATE TABLE [dbo].[Parent]
              (
-                 [Id] {identity} NOT NULL,
-                 CONSTRAINT [PK_Parent] PRIMARY KEY ([Id])
+                 {FixtureIdColumns},
+                 CONSTRAINT [PK_Parent] PRIMARY KEY ([$Id])
              );
              CREATE TABLE [dbo].[Child]
              (
-                 [Id] {identity} NOT NULL,
-                 [ParentId] {identity} NULL,
-                 CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
+                 {FixtureIdColumns},
+                 {FixtureReferenceColumns("ParentId", required: false)},
+                 CONSTRAINT [PK_Child] PRIMARY KEY ([$Id]),
                  CONSTRAINT [FK_Child_Parent]
-                     FOREIGN KEY ([ParentId]) REFERENCES [dbo].[Parent] ([Id])
-                     ON DELETE SET NULL
+                     FOREIGN KEY ([$ParentId]) REFERENCES [dbo].[Parent] ([$Id])
+                     ON DELETE CASCADE
              );
              """,
             "cascading referential action",
@@ -1570,16 +1601,16 @@ public sealed class SqlXmlIsomorphicRoundTripTests
              EXEC(N'CREATE SCHEMA [outside]');
              CREATE TABLE [outside].[Parent]
              (
-                 [Id] {identity} NOT NULL,
-                 CONSTRAINT [PK_OutsideParent] PRIMARY KEY ([Id])
+                 {FixtureIdColumns},
+                 CONSTRAINT [PK_OutsideParent] PRIMARY KEY ([$Id])
              );
              CREATE TABLE [dbo].[Child]
              (
-                 [Id] {identity} NOT NULL,
-                 [ParentId] {identity} NULL,
-                 CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
+                 {FixtureIdColumns},
+                 {FixtureReferenceColumns("ParentId", required: false)},
+                 CONSTRAINT [PK_Child] PRIMARY KEY ([$Id]),
                  CONSTRAINT [FK_Child_OutsideParent]
-                     FOREIGN KEY ([ParentId]) REFERENCES [outside].[Parent] ([Id])
+                     FOREIGN KEY ([$ParentId]) REFERENCES [outside].[Parent] ([$Id])
              );
              """,
             "crosses the SQL workspace schema boundary",
@@ -1602,19 +1633,19 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             await RecreateDatabaseFromSqlAsync(
                 baseConnectionString,
                 databaseName,
-                """
+                $"""
                 CREATE TABLE [dbo].[Parent]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    CONSTRAINT [PK_Parent] PRIMARY KEY ([Id])
+                    {FixtureIdColumns},
+                    CONSTRAINT [PK_Parent] PRIMARY KEY ([$Id])
                 );
                 CREATE TABLE [dbo].[Child]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    [ParentKey] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
-                    CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
+                    {FixtureIdColumns},
+                    {FixtureReferenceColumns("ParentKey", required: true)},
+                    CONSTRAINT [PK_Child] PRIMARY KEY ([$Id]),
                     CONSTRAINT [FK_Child_Parent]
-                        FOREIGN KEY ([ParentKey]) REFERENCES [dbo].[Parent] ([Id])
+                        FOREIGN KEY ([$ParentKey]) REFERENCES [dbo].[Parent] ([$Id])
                 );
                 """,
                 string.Empty);
@@ -1651,12 +1682,12 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             await RecreateDatabaseFromSqlAsync(
                 baseConnectionString,
                 databaseName,
-                """
+                $"""
                 CREATE TABLE [dbo].[Item]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    {FixtureIdColumns},
                     [Quantity] INT NULL,
-                    CONSTRAINT [PK_Item] PRIMARY KEY ([Id])
+                    CONSTRAINT [PK_Item] PRIMARY KEY ([$Id])
                 );
                 """,
                 string.Empty);
@@ -1693,10 +1724,10 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             await RecreateDatabaseFromSqlAsync(
                 baseConnectionString,
                 databaseName,
-                """
+                $"""
                 CREATE TABLE [dbo].[Item]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    {FixtureIdColumns},
                     [Name] NVARCHAR(MAX) NULL
                 );
                 """,
@@ -1826,6 +1857,75 @@ public sealed class SqlXmlIsomorphicRoundTripTests
         finally
         {
             await DropDatabaseIfExistsAsync(baseConnectionString, databaseName);
+        }
+    }
+
+    [Theory]
+    [InlineData("Id", "ParentId", false, false, "trusted identity length and padding check")]
+    [InlineData("ParentId", "ParentId", true, false, "SHA-256 digest of 'Id'")]
+    [InlineData("Id", "Id", true, false, "SHA-256 digest of 'ParentId'")]
+    [InlineData("Id", "ParentId", true, true, "unexpected computed column")]
+    public async Task SqlWorkspaceOpen_RejectsImitationsOfTheDigestContract(
+        string parentInput, string relationshipInput, bool guard, bool extra, string diagnostic)
+    {
+        var server = await ResolveSqlTestConnectionStringAsync()
+            ?? throw new InvalidOperationException("The SQL digest contract test requires SQL Server.");
+        var database = "MetaDigest" + Guid.NewGuid().ToString("N");
+        var connectionString = new SqlConnectionStringBuilder(server) { InitialCatalog = database }.ConnectionString;
+        var check = guard ? "CHECK (DATALENGTH([Id]) > 0 AND DATALENGTH([Id]) = DATALENGTH(RTRIM([Id])))" : "";
+        var unexpected = extra ? "[$Extra] AS CONVERT(binary(32), HASHBYTES('SHA2_256', [Id])) PERSISTED," : "";
+        try
+        {
+            await RecreateDatabaseFromSqlAsync(server, database, $"""
+                SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;
+                SET NUMERIC_ROUNDABORT OFF;
+                CREATE TABLE dbo.Node (
+                    [Id] nvarchar(max) COLLATE Latin1_General_100_BIN2 NOT NULL {check},
+                    [ParentId] nvarchar(max) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    [$Id] AS CONVERT(binary(32), HASHBYTES('SHA2_256', [{parentInput}])) PERSISTED NOT NULL,
+                    [$ParentId] AS CONVERT(binary(32), HASHBYTES('SHA2_256', [{relationshipInput}])) PERSISTED NOT NULL,
+                    {unexpected}
+                    PRIMARY KEY ([$Id]),
+                    FOREIGN KEY ([$ParentId]) REFERENCES dbo.Node ([$Id])
+                );
+                """, string.Empty);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SqlWorkspace.OpenAsync(connectionString));
+            Assert.Contains(diagnostic, error.Message);
+        }
+        finally
+        {
+            await DropDatabaseIfExistsAsync(server, database);
+        }
+    }
+
+    [Fact]
+    public async Task SqlWorkspaceSearchesTheEntireNeedleBeyondCharIndexCapacity()
+    {
+        var server = await ResolveSqlTestConnectionStringAsync()
+            ?? throw new InvalidOperationException("The long ID query test requires SQL Server.");
+        var database = "MetaSearch" + Guid.NewGuid().ToString("N");
+        var connectionString = WithDatabase(server, database);
+        var model = new GenericModel { Name = database };
+        model.Entities.Add(new GenericEntity { Name = "Item" });
+        var instance = new GenericInstance { ModelName = database };
+        var prefix = new string('x', 4000);
+        var expected = "b" + prefix + "Y";
+        foreach (var id in new[] { "a" + prefix + "Z", expected, "c" + prefix + "y" })
+        {
+            instance.GetOrCreateEntityRecords("Item").Add(new GenericRecord { Id = id });
+        }
+        try
+        {
+            await SqlWorkspace.CreateAsync(connectionString, new InMemoryWorkspace(model, instance));
+            await using var opened = await SqlWorkspace.OpenAsync(connectionString);
+            var result = await opened.QueryRecordsAsync("Item",
+                new RecordQuery(1, new RecordCondition.Contains("Id", prefix + "y")));
+            Assert.Equal(2, result.TotalCount);
+            Assert.Equal(expected, Assert.Single(result.Records).Id);
+        }
+        finally
+        {
+            await DropDatabaseIfExistsAsync(server, database);
         }
     }
 
@@ -2017,7 +2117,8 @@ public sealed class SqlXmlIsomorphicRoundTripTests
         IReadOnlyList<SqlConstraintCatalogEntry> before,
         string beforeName,
         IReadOnlyList<SqlConstraintCatalogEntry> after,
-        string afterName)
+        string afterName,
+        bool recreated = false)
     {
         var original = Assert.Single(before, constraint =>
             string.Equals(
@@ -2029,9 +2130,14 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 constraint.Name,
                 afterName,
                 StringComparison.Ordinal));
-        Assert.Equal(
-            original with { Name = afterName },
-            renamed);
+        // Renaming a visible ID column requires rebuilding its computed
+        // digest and FK. All other constraints retain their catalog identity.
+        if (recreated)
+        {
+            Assert.NotEqual(original.ObjectId, renamed.ObjectId);
+            original = original with { ObjectId = renamed.ObjectId };
+        }
+        Assert.Equal(original with { Name = afterName }, renamed);
     }
 
     private static async Task ExecuteSqlAsync(

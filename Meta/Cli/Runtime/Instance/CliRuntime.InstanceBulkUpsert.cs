@@ -30,7 +30,7 @@ internal sealed partial class CliRuntime
             .Select(record => record.Id)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Select(id => id.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(MetaIdentity.Comparer);
 
         if (autoId)
         {
@@ -46,8 +46,8 @@ internal sealed partial class CliRuntime
             .Select(record => record.Id)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Select(id => id.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var plansById = new Dictionary<string, BulkUpsertRowPlan>(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(MetaIdentity.Comparer);
+        var plansById = new Dictionary<string, BulkUpsertRowPlan>(MetaIdentity.Comparer);
         var plansInInputOrder = new List<BulkUpsertRowPlan>();
         var rowIds = new List<string>(rows.Count);
 
@@ -124,7 +124,7 @@ internal sealed partial class CliRuntime
         var operations = new List<Operation>();
         var newPlans = plansInInputOrder
             .Where(plan => plan.IsNew)
-            .ToDictionary(plan => plan.Id, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(plan => plan.Id, MetaIdentity.Comparer);
         foreach (var plan in OrderNewRowsByRequiredDependencies(
                      entity,
                      plansInInputOrder.Where(plan => plan.IsNew),
@@ -204,8 +204,8 @@ internal sealed partial class CliRuntime
         IReadOnlyDictionary<string, GenericRelationship> relationshipsByName)
     {
         var ordered = new List<BulkUpsertRowPlan>();
-        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visiting = new HashSet<string>(MetaIdentity.Comparer);
+        var visited = new HashSet<string>(MetaIdentity.Comparer);
 
         void Visit(BulkUpsertRowPlan plan)
         {
@@ -268,13 +268,16 @@ internal sealed partial class CliRuntime
             "\u001f",
             keyValues
                 .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(pair => $"{pair.Key.ToLowerInvariant()}={pair.Value.ToLowerInvariant()}"));
+                .Select(pair => $"{pair.Key.ToLowerInvariant()}={pair.Value}"));
+        var identityFields = entity.Relationships.Select(relationship => relationship.GetColumnName())
+            .Append("Id").ToHashSet(MetaName.Comparer);
         var candidates = existingRecords
             .Where(record => keyValues.All(pair =>
-                string.Equals(GetRecordFieldValue(record, pair.Key), pair.Value, StringComparison.OrdinalIgnoreCase)))
+                (identityFields.Contains(pair.Key) ? MetaIdentity.Comparer : StringComparer.OrdinalIgnoreCase)
+                    .Equals(GetRecordFieldValue(record, pair.Key), pair.Value)))
             .Select(record => record.Id)
             .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(MetaIdentity.Comparer)
             .ToList();
 
         if (candidates.Count == 1)

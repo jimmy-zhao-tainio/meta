@@ -8,8 +8,8 @@ namespace Meta.Surfaces.Sql;
 
 internal sealed partial class SqlOperationTarget
 {
-    private const string IdentityCollation =
-        SqlWorkspaceContract.IdentityCollation;
+    private static readonly string RecordIdPredicate =
+        $"{Quote(SqlWorkspaceContract.KeyColumn("Id"))} = {SqlWorkspaceContract.KeyExpression("@id")}";
 
     private int Execute(
         string sql,
@@ -53,7 +53,7 @@ internal sealed partial class SqlOperationTarget
     {
         return Convert.ToInt32(
                    Scalar(
-                       $"SELECT COUNT_BIG(1) FROM {Table(entityName)} WHERE [Id] = @id;",
+                       $"SELECT COUNT_BIG(1) FROM {Table(entityName)} WHERE {RecordIdPredicate};",
                        IdentityParameter("@id", id)),
                    CultureInfo.InvariantCulture) == 1;
     }
@@ -71,6 +71,7 @@ internal sealed partial class SqlOperationTarget
                 ON schemaValue.schema_id = tableValue.schema_id
             WHERE schemaValue.name = @schema
               AND tableValue.name = @table
+              AND columnValue.is_computed = 0
             ORDER BY columnValue.column_id;
             """,
             [NameParameter("@schema", _schema), NameParameter("@table", entityName)]);
@@ -249,16 +250,22 @@ internal sealed partial class SqlOperationTarget
                 ON sourceTable.object_id = foreignKey.parent_object_id
             INNER JOIN sys.schemas sourceSchema
                 ON sourceSchema.schema_id = sourceTable.schema_id
+            INNER JOIN sys.sql_expression_dependencies sourceKey
+                ON sourceKey.referencing_id = foreignKeyColumn.parent_object_id
+               AND sourceKey.referencing_minor_id = foreignKeyColumn.parent_column_id
             INNER JOIN sys.columns sourceColumn
                 ON sourceColumn.object_id = foreignKeyColumn.parent_object_id
-               AND sourceColumn.column_id = foreignKeyColumn.parent_column_id
+               AND sourceColumn.column_id = sourceKey.referenced_minor_id
             INNER JOIN sys.tables targetTable
                 ON targetTable.object_id = foreignKey.referenced_object_id
             INNER JOIN sys.schemas targetSchema
                 ON targetSchema.schema_id = targetTable.schema_id
+            INNER JOIN sys.sql_expression_dependencies targetKey
+                ON targetKey.referencing_id = foreignKeyColumn.referenced_object_id
+               AND targetKey.referencing_minor_id = foreignKeyColumn.referenced_column_id
             INNER JOIN sys.columns targetColumn
                 ON targetColumn.object_id = foreignKeyColumn.referenced_object_id
-               AND targetColumn.column_id = foreignKeyColumn.referenced_column_id
+               AND targetColumn.column_id = targetKey.referenced_minor_id
             WHERE sourceSchema.name = @schema
               AND targetSchema.name = @schema
             """ + sourceFilter + targetFilter + " ORDER BY foreignKey.name;",
@@ -365,9 +372,9 @@ internal sealed partial class SqlOperationTarget
 
     private static SqlParameter IdentityParameter(string name, string value)
     {
-        return new SqlParameter(name, SqlDbType.NVarChar, SqlWorkspaceContract.MaximumIdentityLength)
+        return new SqlParameter(name, SqlDbType.NVarChar, -1)
         {
-            Value = SqlWorkspaceContract.RequireIdentity(value, "Record identity."),
+            Value = MetaIdentity.Require(value, "Record identity."),
         };
     }
 

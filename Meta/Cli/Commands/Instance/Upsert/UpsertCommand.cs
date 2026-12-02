@@ -70,7 +70,7 @@ internal sealed partial class CliRuntime
                 autoId: parseResult.AutoId);
             var existingIds = existingRecords
                 .Select(record => record.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToHashSet(MetaIdentity.Comparer);
             return await ExecuteOperationsAsync(
                     plan.Operations,
                     commandName: "bulk-insert",

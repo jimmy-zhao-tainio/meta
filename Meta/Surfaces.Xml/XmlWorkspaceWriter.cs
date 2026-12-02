@@ -324,7 +324,9 @@ public static class XmlWorkspaceWriter
         XmlWorkspaceLayout sourceLayout)
     {
         var records = workspace.Instance.RecordsByEntity.TryGetValue(entityName, out var entityRecords)
-            ? entityRecords.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToList()
+            ? entityRecords.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Id, StringComparer.Ordinal)
+                .ToList()
             : new List<GenericRecord>();
         if (records.Count == 0)
         {

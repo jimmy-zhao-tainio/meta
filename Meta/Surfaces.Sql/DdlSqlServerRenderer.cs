@@ -22,8 +22,7 @@ public static class DdlSqlServerRenderer
         {
             builder.AppendLine($"CREATE TABLE [{EscapeIdentifier(table.Schema)}].[{EscapeIdentifier(table.Name)}] (");
             var lines = table.Columns
-                .Select(column =>
-                    $"    [{EscapeIdentifier(column.Name)}] {column.DataType} {(column.IsNullable ? "NULL" : "NOT NULL")}")
+                .Select(RenderColumn)
                 .ToList();
 
             if (table.PrimaryKey != null)
@@ -120,6 +119,18 @@ public static class DdlSqlServerRenderer
         }
 
         return NormalizeNewlines(builder.ToString());
+    }
+
+    private static string RenderColumn(DdlColumn column)
+    {
+        var declaration = column.PersistedExpression is null
+            ? column.DataType + (column.IsNullable ? " NULL" : " NOT NULL")
+            : "AS " + column.PersistedExpression + (column.IsNullable ? " PERSISTED" : " PERSISTED NOT NULL");
+        if (column.CheckExpression is not null)
+        {
+            declaration += " CHECK (" + column.CheckExpression + ")";
+        }
+        return $"    [{EscapeIdentifier(column.Name)}] {declaration}";
     }
 
     private static string EscapeIdentifier(string identifier)

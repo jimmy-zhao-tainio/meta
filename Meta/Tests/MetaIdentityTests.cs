@@ -121,7 +121,7 @@ public sealed class MetaIdentityTests
     }
 
     [Fact]
-    public void SqlScriptWriter_EnforcesThePhysicalKeyContract()
+    public void SqlScriptWriter_PreservesLongUnicodeIdentityLiterals()
     {
         var model = BuildModel();
         var instance = new GenericInstance { ModelName = model.Name };
@@ -130,7 +130,7 @@ public sealed class MetaIdentityTests
         var state = new InMemoryWorkspace(model, instance);
         Assert.Contains(record.Id, MetaSqlWriter.Write(state).Data);
         record.Id += "y";
-        Assert.Contains("450", Assert.Throws<InvalidOperationException>(() => MetaSqlWriter.Write(state)).Message);
+        Assert.Contains(record.Id, MetaSqlWriter.Write(state).Data);
         record.Id = "M\u00e5nad";
         Assert.Contains(record.Id, MetaSqlWriter.Write(state).Data);
 

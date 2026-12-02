@@ -65,7 +65,7 @@ internal sealed partial class CliRuntime
         }
 
         var rows = workspace.Instance.GetOrCreateEntityRecords(entityName);
-        return rows.FirstOrDefault(row => string.Equals(row.Id, id, StringComparison.OrdinalIgnoreCase));
+        return rows.FirstOrDefault(row => MetaIdentity.Comparer.Equals(row.Id, id));
     }
 
     GenericRecord ResolveRowById(InMemoryWorkspace workspace, string entityName, string id)

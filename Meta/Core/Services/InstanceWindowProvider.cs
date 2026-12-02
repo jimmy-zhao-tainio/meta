@@ -69,6 +69,7 @@ public sealed class InstanceWindowProvider
 
         var ordered = records
             .OrderBy(record => record.Id, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(record => record.Id, StringComparer.Ordinal)
             .ToList();
         _cache[entityName] = new EntityWindowCache(records, records.Count, ordered);
         return ordered;

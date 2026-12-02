@@ -15,7 +15,7 @@ namespace Meta.Surfaces.Sql;
 internal static class SqlServerImportReader
 {
     private const string TextComparisonCollation =
-        "Latin1_General_100_CI_AS_SC";
+        SqlWorkspaceContract.CaseInsensitiveCollation;
     private const string DeterministicOrderCollation =
         "Latin1_General_100_BIN2";
 
@@ -86,7 +86,23 @@ internal static class SqlServerImportReader
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        var predicate = BuildQueryPredicate(entity, query, command);
+        // SQL Server's CHARINDEX raises error 8152 for an nvarchar needle
+        // longer than 4,000 UTF-16 units. Apply those contains filters while
+        // consuming the ordered reader; the rest still run on the server.
+        var longNeedles = query.Conditions.OfType<RecordCondition.Contains>()
+            .Where(condition => condition.Value.Length > 4000)
+            .ToArray();
+        var conditions = longNeedles.Length == 0 ? query.Conditions : query.Conditions.Except(longNeedles).ToArray();
+        var predicate = BuildQueryPredicate(entity, conditions, command);
+        var selectFrom = $"FROM [{EscapeSqlIdentifier(schema)}].[{EscapeSqlIdentifier(entity.Name)}]{predicate} " +
+                         $"ORDER BY [Id] COLLATE {DeterministicOrderCollation};";
+        if (longNeedles.Length > 0)
+        {
+            command.CommandText = $"SELECT {string.Join(", ", SelectedColumns(entity))} {selectFrom}";
+            return await QueryWithLongNeedlesAsync(command, schema, entity, query.MaximumRecords, longNeedles, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         command.Parameters.Add(new SqlParameter(
             "@maximumRecords",
             SqlDbType.Int)
@@ -95,8 +111,7 @@ internal static class SqlServerImportReader
         });
         command.CommandText =
             $"SELECT TOP (@maximumRecords) COUNT_BIG(1) OVER() AS [__MetaTotalCount], {string.Join(", ", SelectedColumns(entity))} " +
-            $"FROM [{EscapeSqlIdentifier(schema)}].[{EscapeSqlIdentifier(entity.Name)}]{predicate} " +
-            $"ORDER BY [Id] COLLATE {DeterministicOrderCollation};";
+            selectFrom;
 
         await using var reader = await command.ExecuteReaderAsync(
                 cancellationToken)
@@ -121,6 +136,31 @@ internal static class SqlServerImportReader
         return new RecordQueryResult(totalCount, records);
     }
 
+    private static async Task<RecordQueryResult> QueryWithLongNeedlesAsync(
+        SqlCommand command, string schema, GenericEntity entity, int maximumRecords,
+        IReadOnlyList<RecordCondition.Contains> longNeedles, CancellationToken cancellationToken)
+    {
+        var fields = longNeedles.Select(needle => ResolveField(entity, needle.FieldName)).ToArray();
+        await using var scan = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var ordinals = ReadColumnOrdinals(scan, firstDataOrdinal: 0);
+        var needles = longNeedles.Select((needle, i) => (Ordinal: ordinals[fields[i]], needle.Value)).ToArray();
+        var selected = new List<RecordData>();
+        long matches = 0;
+        while (await scan.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (needles.All(needle => !scan.IsDBNull(needle.Ordinal) &&
+                scan.GetString(needle.Ordinal).Contains(needle.Value, StringComparison.OrdinalIgnoreCase)))
+            {
+                matches++;
+                if (selected.Count < maximumRecords)
+                {
+                    selected.Add(ReadCurrentRecord(scan, schema, entity, ordinals));
+                }
+            }
+        }
+        return new RecordQueryResult(matches, selected);
+    }
+
     private static async IAsyncEnumerable<RecordData> StreamRowsCoreAsync(
         SqlConnection connection,
         SqlTransaction transaction,
@@ -138,13 +178,13 @@ internal static class SqlServerImportReader
               $"FROM [{schemaName}].[{tableName}] " +
               $"ORDER BY [Id] COLLATE {DeterministicOrderCollation};"
             : $"SELECT {string.Join(", ", SelectedColumns(entity))} " +
-              $"FROM [{schemaName}].[{tableName}] WHERE [Id] = @id;";
+              $"FROM [{schemaName}].[{tableName}] WHERE [{SqlWorkspaceContract.KeyColumn("Id")}] = {SqlWorkspaceContract.KeyExpression("@id")};";
         if (filterId != null)
         {
             command.Parameters.Add(new SqlParameter(
                 "@id",
                 SqlDbType.NVarChar,
-                SqlWorkspaceContract.MaximumIdentityLength)
+                -1)
             {
                 Value = filterId,
             });
@@ -171,18 +211,18 @@ internal static class SqlServerImportReader
 
     private static string BuildQueryPredicate(
         GenericEntity entity,
-        RecordQuery query,
+        IReadOnlyList<RecordCondition> conditions,
         SqlCommand command)
     {
-        if (query.Conditions.Count == 0)
+        if (conditions.Count == 0)
         {
             return string.Empty;
         }
 
         var predicates = new List<string>();
-        for (var index = 0; index < query.Conditions.Count; index++)
+        for (var index = 0; index < conditions.Count; index++)
         {
-            var condition = query.Conditions[index];
+            var condition = conditions[index];
             var column = $"[{EscapeSqlIdentifier(ResolveField(entity, condition.FieldName))}]";
             var parameterName = $"@condition{index}";
             command.Parameters.Add(new SqlParameter(
@@ -276,7 +316,7 @@ internal static class SqlServerImportReader
                 $"Table '{schema}.{entity.Name}' contains null Id values.");
         }
 
-        var id = SqlWorkspaceContract.RequireIdentity(
+        var id = MetaIdentity.Require(
             reader.GetString(idOrdinal), $"Table '{schema}.{entity.Name}', column 'Id'.");
 
         var values = new Dictionary<string, string>(MetaName.Comparer);
@@ -322,7 +362,7 @@ internal static class SqlServerImportReader
                     $"Table '{schema}.{entity.Name}' has null relationship value for '{columnName}' on row '{id}'.");
             }
 
-            relationshipIds[columnName] = SqlWorkspaceContract.RequireIdentity(
+            relationshipIds[columnName] = MetaIdentity.Require(
                 reader.GetString(relationshipOrdinal), $"Table '{schema}.{entity.Name}', row '{id}', column '{columnName}'.");
         }
 

@@ -36,17 +36,12 @@ internal static class SqlWorkspaceModelReader
                 Name = MetaName.Require(tableColumns.Key, "Table name."),
             };
             var entityColumns = tableColumns.ToArray();
-            EnsureColumnContract(entity.Name, entityColumns, relationships);
-            var relationshipColumns = relationships
-                .Where(relationship => MetaName.Comparer.Equals(
-                    relationship.SourceTable,
-                    entity.Name))
-                .Select(relationship => relationship.SourceColumn)
-                .ToHashSet(MetaName.Comparer);
-            foreach (var column in entityColumns)
+            var tableRelationships = relationships.Where(relationship =>
+                MetaName.Comparer.Equals(relationship.SourceTable, entity.Name)).ToArray();
+            var logicalColumnsByKey = ValidateTable(entity.Name, entityColumns, tableRelationships);
+            foreach (var column in entityColumns.Where(column => !column.IsComputed))
             {
-                if (MetaName.Comparer.Equals(column.Name, "Id") ||
-                    relationshipColumns.Contains(column.Name))
+                if (logicalColumnsByKey.ContainsKey(SqlWorkspaceContract.KeyColumn(column.Name)))
                 {
                     continue;
                 }
@@ -58,13 +53,11 @@ internal static class SqlWorkspaceModelReader
                 });
             }
 
-            foreach (var relationship in relationships.Where(relationship =>
-                         MetaName.Comparer.Equals(
-                             relationship.SourceTable,
-                             entity.Name)))
+            foreach (var relationship in tableRelationships)
             {
-                EnsureRelationshipContract(relationship);
-                var role = relationship.SourceColumn[..^2];
+                var logical = logicalColumnsByKey[relationship.SourceColumn];
+                EnsureRelationshipContract(relationship, logical.Name);
+                var role = logical.Name[..^2];
                 entity.Relationships.Add(new GenericRelationship
                 {
                     Entity = MetaName.Require(
@@ -75,7 +68,7 @@ internal static class SqlWorkspaceModelReader
                         relationship.TargetTable)
                         ? string.Empty
                         : MetaName.Require(role, "Relationship role."),
-                    IsNullable = relationship.IsNullable,
+                    IsNullable = logical.IsNullable,
                 });
             }
 
@@ -114,7 +107,8 @@ internal static class SqlWorkspaceModelReader
                 INNER JOIN sys.columns columnValue
                     ON columnValue.object_id = tableValue.object_id
                 WHERE schemaValue.name = @schema
-                  AND (columnValue.is_computed = 1 OR columnValue.default_object_id <> 0)
+                  AND ((columnValue.is_computed = 1 AND LEFT(columnValue.name, 1) <> N'$')
+                    OR columnValue.default_object_id <> 0)
 
                 UNION ALL
 
@@ -128,6 +122,10 @@ internal static class SqlWorkspaceModelReader
                     ON schemaValue.schema_id = tableValue.schema_id
                 WHERE schemaValue.name = @schema
                   AND checkValue.is_disabled = 0
+                  AND NOT (COL_NAME(checkValue.parent_object_id, checkValue.parent_column_id) = N'Id'
+                      AND checkValue.parent_column_id <> 0
+                      AND checkValue.is_not_trusted = 0 AND checkValue.is_not_for_replication = 0
+                      AND ISNULL(checkValue.definition, N'') COLLATE Latin1_General_100_BIN2 = @identityCheck)
 
                 UNION ALL
 
@@ -226,6 +224,8 @@ internal static class SqlWorkspaceModelReader
             ORDER BY violation.SortOrder, violation.Description;
             """;
         command.Parameters.Add(NameParameter("@schema", schema));
+        command.Parameters.Add("@identityCheck", SqlDbType.NVarChar, 128).Value =
+            "(datalength([Id])>(0) AND datalength([Id])=datalength(rtrim([Id])))";
         var description = command.ExecuteScalar() as string;
         if (description != null)
         {
@@ -251,7 +251,15 @@ internal static class SqlWorkspaceModelReader
                 typeValue.name,
                 columnValue.max_length,
                 columnValue.collation_name,
-                primaryKeyColumn.key_ordinal
+                primaryKeyColumn.key_ordinal,
+                columnValue.is_computed,
+                computed.is_persisted,
+                computed.definition,
+                CONVERT(bit, CASE WHEN EXISTS (
+                    SELECT 1 FROM sys.check_constraints checkValue
+                    WHERE checkValue.parent_object_id = columnValue.object_id
+                      AND checkValue.parent_column_id = columnValue.column_id
+                      AND checkValue.is_disabled = 0) THEN 1 ELSE 0 END)
             FROM sys.tables tableValue
             INNER JOIN sys.schemas schemaValue
                 ON schemaValue.schema_id = tableValue.schema_id
@@ -259,9 +267,13 @@ internal static class SqlWorkspaceModelReader
                 ON columnValue.object_id = tableValue.object_id
             INNER JOIN sys.types typeValue
                 ON typeValue.user_type_id = columnValue.user_type_id
+            LEFT JOIN sys.computed_columns computed
+                ON computed.object_id = columnValue.object_id AND computed.column_id = columnValue.column_id
             LEFT JOIN sys.indexes primaryKey
                 ON primaryKey.object_id = tableValue.object_id
                AND primaryKey.is_primary_key = 1
+               AND primaryKey.is_disabled = 0
+               AND primaryKey.ignore_dup_key = 0
             LEFT JOIN sys.index_columns primaryKeyColumn
                 ON primaryKeyColumn.object_id = columnValue.object_id
                AND primaryKeyColumn.index_id = primaryKey.index_id
@@ -288,7 +300,11 @@ internal static class SqlWorkspaceModelReader
                 dataType,
                 maximumLength,
                 reader.IsDBNull(5) ? null : reader.GetString(5),
-                !reader.IsDBNull(6) && reader.GetByte(6) > 0));
+                !reader.IsDBNull(6) && reader.GetByte(6) > 0,
+                reader.GetBoolean(7),
+                !reader.IsDBNull(8) && reader.GetBoolean(8),
+                reader.IsDBNull(9) ? null : reader.GetString(9),
+                reader.GetBoolean(10)));
         }
 
         return columns;
@@ -311,9 +327,9 @@ internal static class SqlWorkspaceModelReader
                 targetTable.name,
                 targetColumn.name,
                 foreignKeyColumn.constraint_column_id,
-                sourceColumn.is_nullable,
                 foreignKey.is_disabled,
-                foreignKey.is_not_trusted
+                foreignKey.is_not_trusted,
+                foreignKey.is_not_for_replication
             FROM sys.foreign_keys foreignKey
             INNER JOIN sys.foreign_key_columns foreignKeyColumn
                 ON foreignKeyColumn.constraint_object_id = foreignKey.object_id
@@ -355,66 +371,87 @@ internal static class SqlWorkspaceModelReader
         return relationships;
     }
 
-    private static void EnsureColumnContract(
+    private static Dictionary<string, SqlModelColumn> ValidateTable(
         string entityName,
         IReadOnlyCollection<SqlModelColumn> columns,
         IReadOnlyCollection<SqlModelRelationship> relationships)
     {
-        var names = new HashSet<string>(MetaName.Comparer);
-        foreach (var column in columns)
+        var visible = columns.Where(column => !column.IsComputed).ToArray();
+        foreach (var column in visible)
         {
-            var name = MetaName.Require(column.Name, "Column name.");
-            if (!names.Add(name))
+            MetaName.Require(column.Name, "Column name.");
+        }
+
+        if (columns.Select(column => column.Name).Distinct(MetaName.Comparer).Count() != columns.Count)
+        {
+            throw new InvalidOperationException($"Table '{entityName}' contains case-insensitive duplicate column names.");
+        }
+
+        var id = visible.SingleOrDefault(column => MetaName.Comparer.Equals(column.Name, "Id"))
+            ?? throw new InvalidOperationException($"Table '{entityName}' must contain required column 'Id'.");
+        if (id.IsNullable)
+        {
+            throw new InvalidOperationException($"Table '{entityName}.Id' must be non-nullable.");
+        }
+
+        if (id.IsPrimaryKey && id.MaximumLength == 450 &&
+            string.Equals(id.DataType, "nvarchar", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Table '{entityName}' uses the older SQL text-key format. Use the matching Meta version's " +
+                "'meta import sql' with --output-xml, check the exact spelling of relationship IDs, " +
+                "then use 'meta create --sql' with --source-workspace and --with-instances in the new version.");
+        }
+
+        var keys = columns.Where(column => column.IsComputed).ToDictionary(column => column.Name, MetaName.Comparer);
+        var primary = columns.Where(column => column.IsPrimaryKey).ToArray();
+        var idKey = SqlWorkspaceContract.KeyColumn(id.Name);
+        if (primary.Length != 1 || !MetaName.Comparer.Equals(primary[0].Name, idKey))
+        {
+            throw new InvalidOperationException(
+                $"Table '{entityName}' must use the persisted digest of 'Id' as its single-column primary key.");
+        }
+        if (!id.HasActiveCheck)
+        {
+            throw new InvalidOperationException($"Table '{entityName}.Id' requires the trusted identity length and padding check.");
+        }
+
+        var expectedKeys = relationships.Select(relationship => relationship.SourceColumn).ToHashSet(MetaName.Comparer);
+        expectedKeys.Add(idKey);
+        var logicalColumnsByKey = new Dictionary<string, SqlModelColumn>(MetaName.Comparer);
+        foreach (var logical in visible)
+        {
+            var keyName = SqlWorkspaceContract.KeyColumn(logical.Name);
+            if (!expectedKeys.Contains(keyName))
+            {
+                RequireNVarChar(entityName, logical, -1, null);
+                continue;
+            }
+
+            RequireNVarChar(entityName, logical, -1, SqlWorkspaceContract.IdentityCollation);
+            // sys.computed_columns returns SQL Server's canonical spelling (including
+            // the bracketed type name). Check the complete expression and its input:
+            // a column with a matching name and a different computation is not a key.
+            var expected = $"(CONVERT([binary](32),hashbytes('SHA2_256',[{logical.Name}])))";
+            if (!keys.TryGetValue(keyName, out var key) || !key.IsPersisted ||
+                key.IsNullable != logical.IsNullable || key.MaximumLength != 32 ||
+                !string.Equals(key.DataType, "binary", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(key.Definition, expected, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    $"Table '{entityName}' contains case-insensitive duplicate column '{name}'.");
+                    $"Table '{entityName}.{keyName}' must be the persisted binary(32) SHA-256 digest of '{logical.Name}'.");
             }
+
+            logicalColumnsByKey.Add(keyName, logical);
         }
 
-        var idColumn = columns.SingleOrDefault(column =>
-            MetaName.Comparer.Equals(column.Name, "Id")) ??
-            throw new InvalidOperationException(
-                $"Table '{entityName}' must contain required column 'Id'.");
-        if (idColumn.IsNullable)
+        if (!expectedKeys.SetEquals(logicalColumnsByKey.Keys) || !expectedKeys.SetEquals(keys.Keys))
         {
             throw new InvalidOperationException(
-                $"Table '{entityName}.Id' must be non-nullable.");
+                $"Table '{entityName}' contains an unexpected computed column or a foreign key without a modeled ID column.");
         }
 
-        RequireNVarChar(
-            entityName,
-            idColumn,
-            SqlWorkspaceContract.MaximumIdentityLength,
-            SqlWorkspaceContract.IdentityCollation);
-        var primaryKeyColumns = columns
-            .Where(column => column.IsPrimaryKey)
-            .ToArray();
-        if (primaryKeyColumns.Length != 1 ||
-            !MetaName.Comparer.Equals(primaryKeyColumns[0].Name, "Id"))
-        {
-            throw new InvalidOperationException(
-                $"Table '{entityName}' must use 'Id' as its single-column primary key.");
-        }
-
-        var relationshipColumns = relationships
-            .Where(relationship => MetaName.Comparer.Equals(
-                relationship.SourceTable,
-                entityName))
-            .Select(relationship => relationship.SourceColumn)
-            .ToHashSet(MetaName.Comparer);
-        foreach (var column in columns.Where(column =>
-                     !MetaName.Comparer.Equals(column.Name, "Id")))
-        {
-            RequireNVarChar(
-                entityName,
-                column,
-                relationshipColumns.Contains(column.Name)
-                    ? SqlWorkspaceContract.MaximumIdentityLength
-                    : -1,
-                relationshipColumns.Contains(column.Name)
-                    ? SqlWorkspaceContract.IdentityCollation
-                    : null);
-        }
+        return logicalColumnsByKey;
     }
 
     private static void EnsureSingleColumnRelationships(
@@ -436,24 +473,24 @@ internal static class SqlWorkspaceModelReader
     }
 
     private static void EnsureRelationshipContract(
-        SqlModelRelationship relationship)
+        SqlModelRelationship relationship, string logicalColumn)
     {
-        if (relationship.IsDisabled || relationship.IsNotTrusted)
+        if (relationship.IsDisabled || relationship.IsNotTrusted || relationship.IsNotForReplication)
         {
             throw new InvalidOperationException(
-                $"Foreign key '{relationship.ConstraintName}' must be enabled and trusted.");
+                $"Foreign key '{relationship.ConstraintName}' must be enabled and trusted for all writers.");
         }
 
-        if (!MetaName.Comparer.Equals(relationship.TargetColumn, "Id"))
+        if (!MetaName.Comparer.Equals(relationship.TargetColumn, SqlWorkspaceContract.KeyColumn("Id")))
         {
             throw new InvalidOperationException(
-                $"Foreign key '{relationship.ConstraintName}' on '{relationship.SourceTable}.{relationship.SourceColumn}' must reference '{relationship.TargetTable}.Id'.");
+                $"Foreign key '{relationship.ConstraintName}' on '{relationship.SourceTable}.{relationship.SourceColumn}' must reference the digest of '{relationship.TargetTable}.Id'.");
         }
 
-        if (!relationship.SourceColumn.EndsWith(
+        if (!logicalColumn.EndsWith(
                 "Id",
                 StringComparison.OrdinalIgnoreCase) ||
-            relationship.SourceColumn.Length <= 2)
+            logicalColumn.Length <= 2)
         {
             throw new InvalidOperationException(
                 $"Foreign key '{relationship.ConstraintName}' on '{relationship.SourceTable}.{relationship.SourceColumn}' must use an '<Role>Id' column name.");
@@ -519,7 +556,11 @@ internal static class SqlWorkspaceModelReader
         string DataType,
         int MaximumLength,
         string? Collation,
-        bool IsPrimaryKey);
+        bool IsPrimaryKey,
+        bool IsComputed,
+        bool IsPersisted,
+        string? Definition,
+        bool HasActiveCheck);
 
     private sealed record SqlModelRelationship(
         string ConstraintName,
@@ -528,7 +569,7 @@ internal static class SqlWorkspaceModelReader
         string TargetTable,
         string TargetColumn,
         int ConstraintColumnId,
-        bool IsNullable,
         bool IsDisabled,
-        bool IsNotTrusted);
+        bool IsNotTrusted,
+        bool IsNotForReplication);
 }

@@ -11,12 +11,14 @@ internal static class SqlGenerationArtifacts
 {
     public static string BuildSchema(InMemoryWorkspace state)
     {
-        return DdlSqlServerRenderer.RenderSchema(BuildDdlDatabase(state));
+        return SqlWorkspaceContract.IndexedColumnSetOptions + Environment.NewLine +
+               DdlSqlServerRenderer.RenderSchema(BuildDdlDatabase(state));
     }
 
     public static string BuildData(InMemoryWorkspace state)
     {
-        return DdlSqlServerRenderer.RenderData(BuildDdlDatabase(state));
+        return SqlWorkspaceContract.IndexedColumnSetOptions + Environment.NewLine +
+               DdlSqlServerRenderer.RenderData(BuildDdlDatabase(state));
     }
 
     private static DdlDatabase BuildDdlDatabase(InMemoryWorkspace state)
@@ -39,13 +41,15 @@ internal static class SqlGenerationArtifacts
                     IsClustered = true,
                 },
             };
-            table.PrimaryKey.ColumnNames.Add("Id");
+            table.PrimaryKey.ColumnNames.Add(SqlWorkspaceContract.KeyColumn("Id"));
             table.Columns.Add(new DdlColumn
             {
                 Name = "Id",
                 DataType = SqlWorkspaceContract.IdentitySqlType,
                 IsNullable = false,
+                CheckExpression = SqlWorkspaceContract.IdentityCheckExpression,
             });
+            table.Columns.Add(KeyColumn("Id", false));
 
             foreach (var property in entity.Properties
                          .Where(property => !string.Equals(property.Name, "Id", StringComparison.OrdinalIgnoreCase))
@@ -70,6 +74,7 @@ internal static class SqlGenerationArtifacts
                     DataType = SqlWorkspaceContract.IdentitySqlType,
                     IsNullable = relationship.IsNullable,
                 });
+                table.Columns.Add(KeyColumn(relationshipName, relationship.IsNullable));
 
                 var foreignKey = new DdlForeignKeyConstraint
                 {
@@ -80,8 +85,8 @@ internal static class SqlGenerationArtifacts
                     ReferencedSchema = "dbo",
                     ReferencedTableName = relationship.Entity,
                 };
-                foreignKey.ColumnNames.Add(relationshipName);
-                foreignKey.ReferencedColumnNames.Add("Id");
+                foreignKey.ColumnNames.Add(SqlWorkspaceContract.KeyColumn(relationshipName));
+                foreignKey.ReferencedColumnNames.Add(SqlWorkspaceContract.KeyColumn("Id"));
                 table.ForeignKeys.Add(foreignKey);
             }
 
@@ -95,7 +100,7 @@ internal static class SqlGenerationArtifacts
                 continue;
             }
 
-            foreach (var row in records.OrderBy(record => record.Id, StringComparer.OrdinalIgnoreCase))
+            foreach (var row in records.OrderBy(record => record.Id, MetaIdentity.Comparer))
             {
                 var idLiteral = ToIdentityLiteral(row.Id);
                 var statement = new DdlInsertStatement
@@ -107,8 +112,8 @@ internal static class SqlGenerationArtifacts
                 {
                     Schema = "dbo",
                     TableName = entity.Name,
-                    WhereColumnName = "Id",
-                    WhereSqlLiteral = idLiteral,
+                    WhereColumnName = SqlWorkspaceContract.KeyColumn("Id"),
+                    WhereSqlLiteral = SqlWorkspaceContract.KeyExpression(idLiteral),
                 };
                 statement.Values.Add(new DdlInsertValue
                 {
@@ -215,8 +220,15 @@ internal static class SqlGenerationArtifacts
         }
     }
 
+    private static DdlColumn KeyColumn(string logicalColumn, bool isNullable) => new()
+    {
+        Name = SqlWorkspaceContract.KeyColumn(logicalColumn),
+        PersistedExpression = SqlWorkspaceContract.KeyExpression($"[{logicalColumn}]"),
+        IsNullable = isNullable,
+    };
+
     private static string ToIdentityLiteral(string value) =>
-        ToSqlLiteral(SqlWorkspaceContract.RequireIdentity(value, "Record identity."));
+        ToSqlLiteral(MetaIdentity.Require(value, "Record identity."));
 
     private static string ToSqlLiteral(string? value)
     {

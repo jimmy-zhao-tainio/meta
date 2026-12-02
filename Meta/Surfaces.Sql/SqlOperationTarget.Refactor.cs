@@ -78,14 +78,14 @@ internal sealed partial class SqlOperationTarget
         var targetColumn = "targetValue." + Quote(targetLookup);
         var targetId = "targetValue.[Id]";
         var join = usesTargetId
-            ? $"{sourceColumn} COLLATE {IdentityCollation} = {targetId}"
-            : $"{sourceColumn} COLLATE {TextEqualityCollation} = {targetColumn} COLLATE {TextEqualityCollation}";
-        var sourceHasValue =
-            $"{sourceColumn} IS NOT NULL AND {sourceColumn} COLLATE {TextEqualityCollation} <> N'' COLLATE {TextEqualityCollation}";
+            ? $"{SqlWorkspaceContract.KeyExpression(sourceColumn)} = targetValue.{Quote(SqlWorkspaceContract.KeyColumn("Id"))}"
+            : $"{sourceColumn} COLLATE {TextEqualityCollation} = {targetColumn} COLLATE {TextEqualityCollation} " +
+              $"AND DATALENGTH({sourceColumn}) = DATALENGTH({targetColumn})";
+        var sourceHasValue = $"DATALENGTH({sourceColumn}) > 0";
 
         if (!usesTargetId && HasAny(
                 $"SELECT TOP (1) 1 FROM {targetTable} AS targetValue " +
-                $"WHERE {targetColumn} IS NULL OR {targetColumn} COLLATE {TextEqualityCollation} = N'' COLLATE {TextEqualityCollation};"))
+                $"WHERE {targetColumn} IS NULL OR DATALENGTH({targetColumn}) = 0;"))
         {
             throw new InvalidOperationException(
                 $"Target lookup '{targetName}.{targetLookup}' contains a missing or empty value.");
@@ -93,7 +93,7 @@ internal sealed partial class SqlOperationTarget
 
         if (!usesTargetId && HasAny(
                 $"SELECT TOP (1) 1 FROM {targetTable} AS targetValue " +
-                $"GROUP BY {targetColumn} COLLATE {TextEqualityCollation} HAVING COUNT_BIG(1) > 1;"))
+                $"GROUP BY {targetColumn} COLLATE {TextEqualityCollation}, DATALENGTH({targetColumn}) HAVING COUNT_BIG(1) > 1;"))
         {
             throw new InvalidOperationException(
                 $"Target lookup '{targetName}.{targetLookup}' contains duplicate values.");
@@ -101,7 +101,7 @@ internal sealed partial class SqlOperationTarget
 
         if (sourceIsRequired && HasAny(
                 $"SELECT TOP (1) 1 FROM {sourceTable} AS sourceValue " +
-                $"WHERE {sourceColumn} IS NULL OR {sourceColumn} COLLATE {TextEqualityCollation} = N'' COLLATE {TextEqualityCollation};"))
+                $"WHERE {sourceColumn} IS NULL OR DATALENGTH({sourceColumn}) = 0;"))
         {
             throw new InvalidOperationException(
                 $"Required property '{sourceName}.{sourceProperty}' contains a missing or empty value.");
@@ -121,7 +121,7 @@ internal sealed partial class SqlOperationTarget
                 $"INNER JOIN {targetTable} AS targetValue ON {join} " +
                 $"WHERE {sourceHasValue} " +
                 $"AND sourceValue.{Quote(existingRelationship.ColumnName)} IS NOT NULL " +
-                $"AND sourceValue.{Quote(existingRelationship.ColumnName)} COLLATE {IdentityCollation} <> {targetId};"))
+                $"AND sourceValue.{Quote(SqlWorkspaceContract.KeyColumn(existingRelationship.ColumnName))} <> targetValue.{Quote(SqlWorkspaceContract.KeyColumn("Id"))};"))
         {
             throw new InvalidOperationException(
                 $"Existing relationship '{sourceName}.{relationshipName}' conflicts with the source property.");
@@ -147,9 +147,7 @@ internal sealed partial class SqlOperationTarget
                 $"FROM {sourceTable} AS sourceValue " +
                 $"INNER JOIN {targetTable} AS targetValue ON {join} " +
                 $"WHERE {sourceHasValue};");
-            Execute(
-                $"ALTER TABLE {sourceTable} ALTER COLUMN {Quote(existingRelationship.ColumnName)} " +
-                $"{IdentitySqlType} {(sourceIsRequired ? "NOT NULL" : "NULL")};");
+            SetRelationshipNullability(existingRelationship, !sourceIsRequired);
             if (!operation.PreserveProperty)
             {
                 Execute(
@@ -168,7 +166,7 @@ internal sealed partial class SqlOperationTarget
             Execute(
                 $"ALTER TABLE {sourceTable} ALTER COLUMN {Quote(sourceProperty)} " +
                 $"{IdentitySqlType} {(sourceIsRequired ? "NOT NULL" : "NULL")};");
-            AddForeignKey(sourceName, targetName, relationshipName);
+            AddForeignKey(sourceName, targetName, relationshipName, !sourceIsRequired);
         }
         else
         {
@@ -185,7 +183,7 @@ internal sealed partial class SqlOperationTarget
                     $"ALTER TABLE {sourceTable} ALTER COLUMN {Quote(relationshipName)} {IdentitySqlType} NOT NULL;");
             }
 
-            AddForeignKey(sourceName, targetName, relationshipName);
+            AddForeignKey(sourceName, targetName, relationshipName, !sourceIsRequired);
             if (!operation.PreserveProperty)
             {
                 Execute(
@@ -250,8 +248,7 @@ internal sealed partial class SqlOperationTarget
             $"SELECT COUNT_BIG(1) FROM {sourceTable};");
         var propertyValueCount = Count(
             $"SELECT COUNT_BIG(1) FROM {sourceTable} WHERE {Quote(relationship.ColumnName)} IS NOT NULL;");
-        Execute(
-            $"ALTER TABLE {sourceTable} DROP CONSTRAINT {Quote(relationship.ConstraintName)};");
+        DropForeignKey(sourceName, relationship.ColumnName, relationship.ConstraintName);
         if (!string.Equals(
                 relationship.ColumnName,
                 propertyName,

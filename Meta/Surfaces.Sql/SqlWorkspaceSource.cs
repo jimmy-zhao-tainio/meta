@@ -227,6 +227,11 @@ internal sealed class SqlWorkspaceConnection : IMetaWorkspaceSource, IAsyncDispo
         {
             await connection.OpenAsync(cancellationToken)
                 .ConfigureAwait(false);
+            await using (var options = connection.CreateCommand())
+            {
+                options.CommandText = SqlWorkspaceContract.IndexedColumnSetOptions;
+                await options.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
             MetaName.Require(connection.Database, "Database name.");
             transaction = (SqlTransaction)await connection
                 .BeginTransactionAsync(
@@ -347,7 +352,7 @@ internal sealed class SqlWorkspaceConnection : IMetaWorkspaceSource, IAsyncDispo
                 _transaction,
                 _schema,
                 entity,
-                SqlWorkspaceContract.RequireIdentity(id, "Record Id."),
+                MetaIdentity.Require(id, "Record Id."),
                 cancellationToken)
             .ConfigureAwait(false);
     }
