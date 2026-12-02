@@ -9,14 +9,14 @@ namespace Meta.Core.Tests;
 public sealed class MetaIdentityTests
 {
     [Fact]
-    public void Identity_PreservesCasingAndComparesCaseInsensitively()
+    public void Identity_RequiresExactSpelling()
     {
         const string authored = "Customer-North";
 
         var accepted = MetaIdentity.Require(authored, "Record Id.");
 
         Assert.Equal(authored, accepted);
-        Assert.True(MetaIdentity.Comparer.Equals(authored, "customer-north"));
+        Assert.False(MetaIdentity.Comparer.Equals(authored, "customer-north"));
     }
 
     [Fact]
@@ -76,8 +76,9 @@ public sealed class MetaIdentityTests
             await using IMetaWorkspace source = csharp
                 ? await CSharpWorkspace.OpenAsync(directory.FullName)
                 : await XmlWorkspaceReader.OpenAsync(directory.FullName);
-            var parent = await source.ReadRecordAsync("Node", prefix + "M\u00c5NAD");
-            var child = await source.ReadRecordAsync("Node", prefix + "MA\u030aNAD");
+            Assert.Null(await source.ReadRecordAsync("Node", prefix + "M\u00c5NAD"));
+            var parent = await source.ReadRecordAsync("Node", composed);
+            var child = await source.ReadRecordAsync("Node", decomposed);
             Assert.Equal(composed, parent?.Id);
             Assert.Equal(decomposed, child?.Id);
             Assert.Equal(composed, child!.RelationshipIds["ParentId"]);
@@ -131,7 +132,7 @@ public sealed class MetaIdentityTests
         record.Id += "y";
         Assert.Contains("450", Assert.Throws<InvalidOperationException>(() => MetaSqlWriter.Write(state)).Message);
         record.Id = "M\u00e5nad";
-        Assert.Contains("ASCII", Assert.Throws<InvalidOperationException>(() => MetaSqlWriter.Write(state)).Message);
+        Assert.Contains(record.Id, MetaSqlWriter.Write(state).Data);
 
         var optional = WorkspaceTestData.BuildState();
         optional.Instance.GetOrCreateEntityRecords("Node")[1].RelationshipIds["ParentId"] = string.Empty;
@@ -139,7 +140,7 @@ public sealed class MetaIdentityTests
     }
 
     [Fact]
-    public void Validation_RejectsCaseInsensitiveIdentityCollision()
+    public void Validation_AcceptsCaseDistinctIdsAndRejectsAnExactDuplicate()
     {
         var model = BuildModel();
         var workspace = new InMemoryWorkspace(
@@ -155,7 +156,10 @@ public sealed class MetaIdentityTests
             workspace.Model,
             workspace.Instance);
 
-        Assert.Contains(diagnostics.Issues, issue => issue.Code == "instance.id.duplicate");
+        Assert.False(diagnostics.HasErrors);
+        workspace.Instance.GetOrCreateEntityRecords("Item").Add(new GenericRecord { Id = "mixedcase" });
+        Assert.Contains(WorkspaceValidator.Validate(workspace.Model, workspace.Instance).Issues,
+            issue => issue.Code == "instance.id.duplicate");
     }
 
     [Fact]

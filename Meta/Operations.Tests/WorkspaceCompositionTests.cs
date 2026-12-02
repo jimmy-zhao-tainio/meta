@@ -139,7 +139,8 @@ public sealed class WorkspaceCompositionTests
         Assert.Equal(2, bounded.TotalCount);
         Assert.Equal("person-a", Assert.Single(bounded.Records).Id);
 
-        var person = await source.ReadRecordAsync("Person", "PERSON-A");
+        Assert.Null(await source.ReadRecordAsync("Person", "PERSON-A"));
+        var person = await source.ReadRecordAsync("Person", "person-a");
         Assert.NotNull(person);
         Assert.Equal("person-a", person!.Id);
         Assert.Equal("Alice", person.Values["Name"]);

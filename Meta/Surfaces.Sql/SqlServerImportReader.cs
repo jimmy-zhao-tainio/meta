@@ -15,7 +15,7 @@ namespace Meta.Surfaces.Sql;
 internal static class SqlServerImportReader
 {
     private const string TextComparisonCollation =
-        SqlWorkspaceContract.CaseInsensitiveCollation;
+        "Latin1_General_100_CI_AS_SC";
     private const string DeterministicOrderCollation =
         "Latin1_General_100_BIN2";
 

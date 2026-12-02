@@ -356,13 +356,13 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var entityRows = BuildRecordMap(diffWorkspace, EntityEntityName);
         var entityCatalogByName = new Dictionary<string, EqualEntityCatalog>(StringComparer.OrdinalIgnoreCase);
         var entityIdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var entityNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var entityNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
         foreach (var entityRow in entityRows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
             var entityId = entityRow.Id;
             var entityName = RequireValue(entityRow, "Name", EntityEntityName);
             var rowModelId = RequireValue(entityRow, "ModelId", EntityEntityName);
-            if (!string.Equals(rowModelId, modelId, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(rowModelId, modelId, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"Entity '{entityId}' references ModelId '{rowModelId}', expected '{modelId}'.");
@@ -377,8 +377,8 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         }
 
         var propertyRows = BuildRecordMap(diffWorkspace, PropertyEntityName);
-        var propertyNamesByEntityId = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
-        var propertyNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var propertyNamesByEntityId = new Dictionary<string, SortedSet<string>>(MetaIdentity.Comparer);
+        var propertyNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
         var propertyIdByEntityAndName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var propertyRow in propertyRows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -536,11 +536,11 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rows = BuildRecordMap(diffWorkspace, rowEntityName);
         var rowSet = new HashSet<string>(StringComparer.Ordinal);
         var entityInstanceIdByRowKey = new Dictionary<string, string>(StringComparer.Ordinal);
-        var rowIdentityByRowInstanceId = new Dictionary<string, (string EntityId, string EntityInstanceIdentifier)>(StringComparer.OrdinalIgnoreCase);
+        var rowIdentityByRowInstanceId = new Dictionary<string, (string EntityId, string EntityInstanceIdentifier)>(MetaIdentity.Comparer);
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
             var diffId = RequireValue(row, "DiffId", rowEntityName);
-            if (!string.Equals(diffId, expectedDiffId, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(diffId, expectedDiffId, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"{rowEntityName} row '{row.Id}' references DiffId '{diffId}', expected '{expectedDiffId}'.");
@@ -648,7 +648,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rows = BuildRecordMap(diffWorkspace, notInEntityName);
         var actualRowKeys = new HashSet<string>(StringComparer.Ordinal);
         var rowKeyByEntityInstanceId = entityInstanceIdByRowKey
-            .ToDictionary(item => item.Value, item => item.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(item => item.Value, item => item.Key, MetaIdentity.Comparer);
 
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -678,7 +678,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rows = BuildRecordMap(diffWorkspace, notInEntityName);
         var actualTupleKeys = new HashSet<string>(StringComparer.Ordinal);
         var tupleKeyByPropertyInstanceId = propertyInstanceIdByTupleKey
-            .ToDictionary(item => item.Value, item => item.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(item => item.Value, item => item.Key, MetaIdentity.Comparer);
 
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -762,7 +762,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
                     var parts = key.Split('\n');
                     return (EntityId: UnescapeCanonical(parts[0]), EntityInstanceIdentifier: UnescapeCanonical(parts[1]));
                 })
-                .Where(item => string.Equals(item.EntityId, catalog.EntityId, StringComparison.OrdinalIgnoreCase))
+                .Where(item => string.Equals(item.EntityId, catalog.EntityId, StringComparison.Ordinal))
                 .Select(item => item.EntityInstanceIdentifier)
                 .OrderBy(item => item, StringComparer.OrdinalIgnoreCase)
                 .ToArray();

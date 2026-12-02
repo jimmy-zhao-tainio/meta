@@ -26,7 +26,7 @@ internal static class WorkspaceTestData
 
         var child = new GenericRecord { Id = "child" };
         child.Values.Add("RequiredText", "Child");
-        child.RelationshipIds.Add("ParentId", "ROOT");
+        child.RelationshipIds.Add("ParentId", "Root");
         instance.GetOrCreateEntityRecords("Node").Add(child);
         return new InMemoryWorkspace(model, instance);
     }

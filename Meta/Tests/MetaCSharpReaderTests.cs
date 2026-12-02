@@ -27,7 +27,7 @@ public sealed class MetaCSharpReaderTests
             Assert.Contains(
                 "model.Nodes.Add(new()\r\n        {\r\n            Id = \"child\",\r\n",
                 source);
-            Assert.Contains("model.Nodes[\"child\"].Parent = model.Nodes[\"ROOT\"];", source);
+            Assert.Contains("model.Nodes[\"child\"].Parent = model.Nodes[\"Root\"];", source);
             await using (var workspace = await CSharpWorkspace.OpenAsync(root))
             {
                 Assert.Null(InMemoryWorkspaceComparer.FindDifference(
@@ -105,7 +105,7 @@ public sealed class MetaCSharpReaderTests
         unrelated.Values.Add("RequiredText", "Unrelated");
         state.Instance.GetOrCreateEntityRecords("Node").Add(unrelated);
         var after = MetaCSharpWriter.Write(state).Sources["RoundTrip.meta.cs"];
-        const string relationship = "model.Nodes[\"child\"].Parent = model.Nodes[\"ROOT\"];";
+        const string relationship = "model.Nodes[\"child\"].Parent = model.Nodes[\"Root\"];";
         Assert.Contains(relationship, before);
         Assert.Contains(relationship, after);
     }
@@ -126,19 +126,20 @@ public sealed class MetaCSharpReaderTests
                     var first = RoundTripInstance.Create();
                     var second = RoundTripInstance.Create();
                     Check(!ReferenceEquals(first, second) && !ReferenceEquals(first.Nodes["child"], second.Nodes["child"]));
-                    var root = first.Nodes["rOoT"];
+                    Missing(first.Nodes, "rOoT");
+                    var root = first.Nodes["Root"];
                     Check(ReferenceEquals(root, first.Nodes["child"].Parent));
                     Check(ReferenceEquals(second.Nodes["Root"], second.Nodes["child"].Parent));
 
                     var view = first.Nodes;
                     root.Id = "renamed";
                     Missing(view, "Root");
-                    Check(ReferenceEquals(root, view["RENAMED"]));
+                    Check(ReferenceEquals(root, view["renamed"]));
                     first.NodeList.Remove(root);
                     Missing(view, "renamed");
                     var added = new Node { Id = "added", RequiredText = "Added" };
                     first.NodeList.Insert(0, added);
-                    Check(ReferenceEquals(added, view["ADDED"]));
+                    Check(ReferenceEquals(added, view["added"]));
                     view.Add(root);
                     Check(first.NodeList.Contains(root));
 
@@ -149,7 +150,7 @@ public sealed class MetaCSharpReaderTests
                     view.Add(root);
                     Check(ReferenceEquals(root, first.Nodes["renamed"]));
                     Check(ReferenceEquals(first.NodeList, replacement));
-                    Check(second.Nodes["ROOT"].Id == "Root");
+                    Check(second.Nodes["Root"].Id == "Root");
                 }
 
                 private static void Missing(RoundTripModel.RecordCollection<Node> collection, string id)

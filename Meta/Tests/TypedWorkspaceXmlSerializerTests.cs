@@ -304,7 +304,7 @@ public sealed class TypedWorkspaceXmlSerializerTests
     }
 
     [Fact]
-    public void Save_RejectsIdsThatDifferOnlyByCase()
+    public void Save_RejectsExactDuplicateIds()
     {
         var tempRoot = CreateTempRoot();
         try
@@ -314,7 +314,7 @@ public sealed class TypedWorkspaceXmlSerializerTests
             {
                 AlphaList =
                 {
-                    new Alpha { Id = "DUP", Name = "One" },
+                    new Alpha { Id = "dup", Name = "One" },
                     new Alpha { Id = "dup", Name = "Two" },
                 },
             };

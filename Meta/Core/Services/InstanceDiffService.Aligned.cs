@@ -26,7 +26,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
             .OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var idMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var idMap = new Dictionary<string, string>(MetaIdentity.Comparer);
         foreach (var sourceRow in sourceRows)
         {
             var newId = identityAllocator.NextId(entityName);
@@ -133,12 +133,12 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
 
         var leftEntityRows = BuildRecordMap(alignmentWorkspace, ModelLeftEntityEntityName);
         var rightEntityRows = BuildRecordMap(alignmentWorkspace, ModelRightEntityEntityName);
-        var leftEntityNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var rightEntityNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var leftEntityNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
+        var rightEntityNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
         foreach (var row in leftEntityRows.Values)
         {
             var rowModelLeftId = RequireValue(row, "ModelLeftId", ModelLeftEntityEntityName);
-            if (!string.Equals(rowModelLeftId, modelLeftId, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(rowModelLeftId, modelLeftId, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"{ModelLeftEntityEntityName} row '{row.Id}' references ModelLeftId '{rowModelLeftId}', expected '{modelLeftId}'.");
@@ -150,7 +150,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         foreach (var row in rightEntityRows.Values)
         {
             var rowModelRightId = RequireValue(row, "ModelRightId", ModelRightEntityEntityName);
-            if (!string.Equals(rowModelRightId, modelRightId, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(rowModelRightId, modelRightId, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"{ModelRightEntityEntityName} row '{row.Id}' references ModelRightId '{rowModelRightId}', expected '{modelRightId}'.");
@@ -161,10 +161,10 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
 
         var leftPropertyRows = BuildRecordMap(alignmentWorkspace, ModelLeftPropertyEntityName);
         var rightPropertyRows = BuildRecordMap(alignmentWorkspace, ModelRightPropertyEntityName);
-        var leftPropertyNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var rightPropertyNameById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var leftPropertyEntityIdByPropertyId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var rightPropertyEntityIdByPropertyId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var leftPropertyNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
+        var rightPropertyNameById = new Dictionary<string, string>(MetaIdentity.Comparer);
+        var leftPropertyEntityIdByPropertyId = new Dictionary<string, string>(MetaIdentity.Comparer);
+        var rightPropertyEntityIdByPropertyId = new Dictionary<string, string>(MetaIdentity.Comparer);
 
         foreach (var row in leftPropertyRows.Values)
         {
@@ -193,9 +193,9 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         }
 
         var entityMapRows = BuildRecordMap(alignmentWorkspace, EntityMapEntityName);
-        var entityMapById = new Dictionary<string, (string ModelLeftEntityId, string ModelRightEntityId)>(StringComparer.OrdinalIgnoreCase);
-        var entityMapIdByLeftEntityId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var entityMapIdByRightEntityId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var entityMapById = new Dictionary<string, (string ModelLeftEntityId, string ModelRightEntityId)>(MetaIdentity.Comparer);
+        var entityMapIdByLeftEntityId = new Dictionary<string, string>(MetaIdentity.Comparer);
+        var entityMapIdByRightEntityId = new Dictionary<string, string>(MetaIdentity.Comparer);
         foreach (var row in entityMapRows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
             var leftEntityId = RequireValue(row, "ModelLeftEntityId", EntityMapEntityName);
@@ -228,10 +228,10 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         }
 
         var propertyMapRows = BuildRecordMap(alignmentWorkspace, PropertyMapEntityName);
-        var propertyMapById = new Dictionary<string, (string ModelLeftPropertyId, string ModelRightPropertyId)>(StringComparer.OrdinalIgnoreCase);
-        var propertyMapIdsByEntityMapId = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var leftPropertyMapSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var rightPropertyMapSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var propertyMapById = new Dictionary<string, (string ModelLeftPropertyId, string ModelRightPropertyId)>(MetaIdentity.Comparer);
+        var propertyMapIdsByEntityMapId = new Dictionary<string, List<string>>(MetaIdentity.Comparer);
+        var leftPropertyMapSeen = new HashSet<string>(MetaIdentity.Comparer);
+        var rightPropertyMapSeen = new HashSet<string>(MetaIdentity.Comparer);
         foreach (var row in propertyMapRows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
             var leftPropertyId = RequireValue(row, "ModelLeftPropertyId", PropertyMapEntityName);
@@ -272,7 +272,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
             var rightEntityId = rightPropertyEntityIdByPropertyId[rightPropertyId];
             if (!entityMapIdByLeftEntityId.TryGetValue(leftEntityId, out var entityMapId) ||
                 !entityMapById.TryGetValue(entityMapId, out var mappedEntityIds) ||
-                !string.Equals(mappedEntityIds.ModelRightEntityId, rightEntityId, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(mappedEntityIds.ModelRightEntityId, rightEntityId, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"{PropertyMapEntityName} row '{row.Id}' maps properties across entities without a matching EntityMap.");
@@ -293,7 +293,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
             pair => (IReadOnlyList<string>)pair.Value
                 .OrderBy(item => item, StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
-            StringComparer.OrdinalIgnoreCase);
+            MetaIdentity.Comparer);
 
         return new AlignmentCatalog(
             AlignmentId: alignmentId,
@@ -474,13 +474,13 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var diffWorkspace = CreateWorkspaceFromDefinition(InstanceDiffAlignedWorkspaceDefinition.Value);
         var identityAllocator = new IdentityAllocator();
         var idMapByEntity = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-        var includedPropertyMapIds = alignment.PropertyMapById.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var includedPropertyMapIds = alignment.PropertyMapById.Keys.ToHashSet(MetaIdentity.Comparer);
         var includedLeftPropertyIds = alignment.PropertyMapById.Values
             .Select(item => item.ModelLeftPropertyId)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(MetaIdentity.Comparer);
         var includedRightPropertyIds = alignment.PropertyMapById.Values
             .Select(item => item.ModelRightPropertyId)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(MetaIdentity.Comparer);
 
         foreach (var entityName in new[]
                  {
@@ -767,7 +767,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rowSet = new HashSet<string>(StringComparer.Ordinal);
         var entityInstanceIdByRowKey = new Dictionary<string, string>(StringComparer.Ordinal);
         var rowIdentityByRowInstanceId =
-            new Dictionary<string, (string EntityMapId, string EntityInstanceIdentifier)>(StringComparer.OrdinalIgnoreCase);
+            new Dictionary<string, (string EntityMapId, string EntityInstanceIdentifier)>(MetaIdentity.Comparer);
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
             var modelEntityId = RequireValue(row, entityIdPropertyName, rowEntityName);
@@ -815,9 +815,9 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var identityKeys = new HashSet<string>(StringComparer.Ordinal);
 
         var propertyMapIdByLeftPropertyId = alignment.PropertyMapById
-            .ToDictionary(pair => pair.Value.ModelLeftPropertyId, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(pair => pair.Value.ModelLeftPropertyId, pair => pair.Key, MetaIdentity.Comparer);
         var propertyMapIdByRightPropertyId = alignment.PropertyMapById
-            .ToDictionary(pair => pair.Value.ModelRightPropertyId, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(pair => pair.Value.ModelRightPropertyId, pair => pair.Key, MetaIdentity.Comparer);
 
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -891,7 +891,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rows = BuildRecordMap(diffWorkspace, notInEntityName);
         var actualTupleKeys = new HashSet<string>(StringComparer.Ordinal);
         var tupleKeyByPropertyInstanceId = propertyInstanceIdByTupleKey
-            .ToDictionary(item => item.Value, item => item.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(item => item.Value, item => item.Key, MetaIdentity.Comparer);
 
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -921,7 +921,7 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
         var rows = BuildRecordMap(diffWorkspace, notInEntityName);
         var actualRowKeys = new HashSet<string>(StringComparer.Ordinal);
         var rowKeyByEntityInstanceId = entityInstanceIdByRowKey
-            .ToDictionary(item => item.Value, item => item.Key, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(item => item.Value, item => item.Key, MetaIdentity.Comparer);
 
         foreach (var row in rows.Values.OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -1021,14 +1021,14 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
                     var parts = key.Split('\n');
                     return (EntityMapId: UnescapeCanonical(parts[0]), RowId: UnescapeCanonical(parts[1]));
                 })
-                .Where(item => string.Equals(item.EntityMapId, entityMapId, StringComparison.OrdinalIgnoreCase))
+                .Where(item => string.Equals(item.EntityMapId, entityMapId, StringComparison.Ordinal))
                 .Select(item => item.RowId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToHashSet(MetaIdentity.Comparer);
 
             rows.RemoveAll(row => !rightRowIds.Contains(row.Id));
             foreach (var rowId in rightRowIds.OrderBy(item => item, StringComparer.OrdinalIgnoreCase))
             {
-                var row = rows.FirstOrDefault(item => string.Equals(item.Id, rowId, StringComparison.OrdinalIgnoreCase));
+                var row = rows.FirstOrDefault(item => string.Equals(item.Id, rowId, StringComparison.Ordinal));
                 if (row == null)
                 {
                     row = new GenericRecord

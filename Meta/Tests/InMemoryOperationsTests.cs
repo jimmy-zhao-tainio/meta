@@ -39,7 +39,7 @@ public sealed class InMemoryOperationsTests
                 "Person",
                 "person-a",
                 "Team",
-                "TEAM-B"));
+                "team-b"));
 
         Assert.Null(source.Model.FindEntity("Audit"));
         var sourcePerson = Assert.Single(
@@ -95,7 +95,7 @@ public sealed class InMemoryOperationsTests
     }
 
     [Fact]
-    public void Apply_RejectsCaseInsensitiveCollisionWithoutChangingSource()
+    public void Apply_RejectsExactCollisionWithoutChangingSource()
     {
         var source = BuildState();
 
@@ -104,7 +104,7 @@ public sealed class InMemoryOperationsTests
                 source,
                 new Operation.InsertRecord(
                     "Person",
-                    "PERSON-A",
+                    "person-a",
                     new Dictionary<string, string>
                     {
                         ["Name"] = "Duplicate",
@@ -135,7 +135,7 @@ public sealed class InMemoryOperationsTests
             result.Instance.RecordsByEntity["Team"],
             record => MetaIdentity.Comparer.Equals(
                 record.Id,
-                "team-a"));
+                "Team-A"));
         Assert.Equal("Team-A", team.Id);
         var person = Assert.Single(
             result.Instance.RecordsByEntity["Person"]);
@@ -287,7 +287,7 @@ public sealed class InMemoryOperationsTests
         right.Instance.RecordsByEntity["Person"][0]
             .RelationshipIds["TeamId"] = "TEAM-A";
 
-        Assert.Null(InMemoryWorkspaceComparer.FindDifference(left, right));
+        Assert.NotNull(InMemoryWorkspaceComparer.FindDifference(left, right));
     }
 
     private static InMemoryWorkspace BuildState()

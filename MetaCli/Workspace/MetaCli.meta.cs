@@ -191,7 +191,7 @@ public sealed partial class MetaCliModel
             {
                 foreach (var record in Records)
                 {
-                    if (global::System.StringComparer.OrdinalIgnoreCase.Equals(getId(record), id))
+                    if (global::System.StringComparer.Ordinal.Equals(getId(record), id))
                         return record;
                 }
 

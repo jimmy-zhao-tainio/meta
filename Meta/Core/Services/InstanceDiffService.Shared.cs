@@ -265,10 +265,10 @@ public sealed partial class InstanceDiffService : IInstanceDiffService
     {
         if (!instance.RecordsByEntity.TryGetValue(entityName, out var rows))
         {
-            return new Dictionary<string, GenericRecord>(StringComparer.OrdinalIgnoreCase);
+            return new Dictionary<string, GenericRecord>(MetaIdentity.Comparer);
         }
 
-        var map = new Dictionary<string, GenericRecord>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, GenericRecord>(MetaIdentity.Comparer);
         foreach (var row in rows)
         {
             if (string.IsNullOrWhiteSpace(row.Id))

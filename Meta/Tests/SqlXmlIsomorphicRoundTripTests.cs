@@ -39,12 +39,11 @@ public sealed class SqlXmlIsomorphicRoundTripTests
             await SqlWorkspace.CreateAsync(connection, state);
             await using (var workspace = await SqlWorkspace.OpenAsync(connection))
             {
-                Assert.Equal(boundary, (await workspace.ReadRecordAsync("Node", boundary.ToUpperInvariant()))?.Id);
-                foreach (var id in new[] { boundary + "y", "ｃhild" })
-                {
-                    await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-                        await workspace.ReadRecordAsync("Node", id));
-                }
+                Assert.Equal(boundary, (await workspace.ReadRecordAsync("Node", boundary))?.Id);
+                Assert.Null(await workspace.ReadRecordAsync("Node", boundary.ToUpperInvariant()));
+                Assert.Null(await workspace.ReadRecordAsync("Node", "\uff43hild"));
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    await workspace.ReadRecordAsync("Node", boundary + "y"));
 
                 await Assert.ThrowsAsync<MetaOperationException>(async () =>
                     await workspace.ExecuteAsync([
@@ -655,7 +654,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 databaseConnectionString);
             var record = await sourceReader.ReadRecordAsync(
                 "Item",
-                "OFFSPRING");
+                "offspring");
             Assert.NotNull(record);
             Assert.Equal("offspring", record!.Id);
             Assert.Null(await sourceReader.ReadRecordAsync(
@@ -1265,7 +1264,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 """
                 CREATE TABLE [dbo].[PK_Target]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     CONSTRAINT [PK_PK_Target] PRIMARY KEY ([Id])
                 );
                 """);
@@ -1312,13 +1311,13 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 $"""
                 CREATE TABLE [{oldTarget}]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     CONSTRAINT [Legacy_Target_PK] PRIMARY KEY ([Id])
                 );
                 CREATE TABLE [{sourceName}]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
-                    [RoleId] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    [RoleId] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
                     CONSTRAINT [Legacy_Source_PK] PRIMARY KEY ([Id]),
                     CONSTRAINT [Legacy_Source_Role_FK]
                         FOREIGN KEY ([RoleId]) REFERENCES [dbo].[{oldTarget}] ([Id])
@@ -1395,14 +1394,14 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 """
                 CREATE TABLE [dbo].[Parent]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     CONSTRAINT [PK_Parent] PRIMARY KEY ([Id])
                 );
                 CREATE TABLE [dbo].[Child]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     [Parent] NVARCHAR(MAX) NULL,
-                    [ParentId] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NULL,
+                    [ParentId] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
                     CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
                     CONSTRAINT [FK_Child_Parent]
                         FOREIGN KEY ([ParentId]) REFERENCES [dbo].[Parent] ([Id])
@@ -1472,7 +1471,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
     public static IEnumerable<object[]> UnmodeledSqlBehaviorCases()
     {
         const string identity =
-            "NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC";
+            "NVARCHAR(450) COLLATE Latin1_General_100_BIN2";
 
         yield return
         [
@@ -1538,7 +1537,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
              CREATE TABLE [dbo].[Item]
              (
                  [Id] {identity} NOT NULL,
-                 [Name] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NULL,
+                 [Name] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NULL,
                  CONSTRAINT [PK_Item] PRIMARY KEY ([Id]),
                  CONSTRAINT [UQ_Item_Name] UNIQUE ([Name])
              );
@@ -1606,13 +1605,13 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 """
                 CREATE TABLE [dbo].[Parent]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     CONSTRAINT [PK_Parent] PRIMARY KEY ([Id])
                 );
                 CREATE TABLE [dbo].[Child]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
-                    [ParentKey] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    [ParentKey] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     CONSTRAINT [PK_Child] PRIMARY KEY ([Id]),
                     CONSTRAINT [FK_Child_Parent]
                         FOREIGN KEY ([ParentKey]) REFERENCES [dbo].[Parent] ([Id])
@@ -1655,7 +1654,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 """
                 CREATE TABLE [dbo].[Item]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     [Quantity] INT NULL,
                     CONSTRAINT [PK_Item] PRIMARY KEY ([Id])
                 );
@@ -1697,7 +1696,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
                 """
                 CREATE TABLE [dbo].[Item]
                 (
-                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_CI_AS_SC NOT NULL,
+                    [Id] NVARCHAR(450) COLLATE Latin1_General_100_BIN2 NOT NULL,
                     [Name] NVARCHAR(MAX) NULL
                 );
                 """,
@@ -2159,7 +2158,7 @@ public sealed class SqlXmlIsomorphicRoundTripTests
         instance.GetOrCreateEntityRecords("Warehouse").Add(
             new GenericRecord { Id = "warehouse-a" });
         var orderRecord = new GenericRecord { Id = "order-a" };
-        orderRecord.Values.Add("WarehouseId", "WAREHOUSE-A");
+        orderRecord.Values.Add("WarehouseId", "warehouse-a");
         instance.GetOrCreateEntityRecords("Order").Add(orderRecord);
         return new InMemoryWorkspace(model, instance);
     }

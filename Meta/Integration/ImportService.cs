@@ -112,7 +112,7 @@ public sealed class ImportService : IImportService
         }
 
         var records = workspace.Instance.GetOrCreateEntityRecords(entity.Name);
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(MetaIdentity.Comparer);
         for (var rowIndex = 0; rowIndex < dataRows.Count; rowIndex++)
         {
             var dataRow = dataRows[rowIndex];

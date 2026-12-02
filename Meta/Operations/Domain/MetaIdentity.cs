@@ -3,7 +3,7 @@ namespace Meta.Operations.Domain;
 public static class MetaIdentity
 {
     public static StringComparer Comparer { get; } =
-        StringComparer.OrdinalIgnoreCase;
+        StringComparer.Ordinal;
 
     public static bool IsValid(string? value)
     {

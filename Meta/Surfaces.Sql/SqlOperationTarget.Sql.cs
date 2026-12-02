@@ -9,7 +9,7 @@ namespace Meta.Surfaces.Sql;
 internal sealed partial class SqlOperationTarget
 {
     private const string IdentityCollation =
-        SqlWorkspaceContract.CaseInsensitiveCollation;
+        SqlWorkspaceContract.IdentityCollation;
 
     private int Execute(
         string sql,

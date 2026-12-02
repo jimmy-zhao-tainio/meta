@@ -385,7 +385,7 @@ internal static class SqlWorkspaceModelReader
             entityName,
             idColumn,
             SqlWorkspaceContract.MaximumIdentityLength,
-            SqlWorkspaceContract.CaseInsensitiveCollation);
+            SqlWorkspaceContract.IdentityCollation);
         var primaryKeyColumns = columns
             .Where(column => column.IsPrimaryKey)
             .ToArray();
@@ -412,7 +412,7 @@ internal static class SqlWorkspaceModelReader
                     ? SqlWorkspaceContract.MaximumIdentityLength
                     : -1,
                 relationshipColumns.Contains(column.Name)
-                    ? SqlWorkspaceContract.CaseInsensitiveCollation
+                    ? SqlWorkspaceContract.IdentityCollation
                     : null);
         }
     }
