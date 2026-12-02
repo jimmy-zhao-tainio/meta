@@ -144,7 +144,7 @@ internal static class SqlServerImportReader
             command.Parameters.Add(new SqlParameter(
                 "@id",
                 SqlDbType.NVarChar,
-                MetaIdentity.MaximumLength)
+                SqlWorkspaceContract.MaximumIdentityLength)
             {
                 Value = filterId,
             });
@@ -276,14 +276,8 @@ internal static class SqlServerImportReader
                 $"Table '{schema}.{entity.Name}' contains null Id values.");
         }
 
-        var id = Convert.ToString(
-            reader.GetValue(idOrdinal),
-            CultureInfo.InvariantCulture);
-        if (!MetaIdentity.TryValidate(id, out var identityError))
-        {
-            throw new InvalidOperationException(
-                $"Table '{schema}.{entity.Name}' contains invalid Id '{id}'. {identityError}");
-        }
+        var id = SqlWorkspaceContract.RequireIdentity(
+            reader.GetString(idOrdinal), $"Table '{schema}.{entity.Name}', column 'Id'.");
 
         var values = new Dictionary<string, string>(MetaName.Comparer);
         var relationshipIds = new Dictionary<string, string>(MetaName.Comparer);
@@ -328,21 +322,11 @@ internal static class SqlServerImportReader
                     $"Table '{schema}.{entity.Name}' has null relationship value for '{columnName}' on row '{id}'.");
             }
 
-            var relationshipId = Convert.ToString(
-                reader.GetValue(relationshipOrdinal),
-                CultureInfo.InvariantCulture);
-            if (!MetaIdentity.TryValidate(
-                    relationshipId,
-                    out var relationshipIdentityError))
-            {
-                throw new InvalidOperationException(
-                    $"Table '{schema}.{entity.Name}' has invalid relationship value '{relationshipId}' for '{columnName}' on row '{id}'. {relationshipIdentityError}");
-            }
-
-            relationshipIds[columnName] = relationshipId!;
+            relationshipIds[columnName] = SqlWorkspaceContract.RequireIdentity(
+                reader.GetString(relationshipOrdinal), $"Table '{schema}.{entity.Name}', row '{id}', column '{columnName}'.");
         }
 
-        return new RecordData(id!, values, relationshipIds);
+        return new RecordData(id, values, relationshipIds);
     }
 
     private static string EscapeSqlIdentifier(string value)

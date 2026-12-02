@@ -26,7 +26,7 @@ public sealed class OperationTests
         Assert.Throws<InvalidOperationException>(() =>
             new Operation.InsertRecord(
                 "Item",
-                new string('x', MetaIdentity.MaximumLength + 1)));
+                "broken\u0000id"));
 
         Assert.Throws<InvalidOperationException>(() =>
             new Operation.SetRelationship(

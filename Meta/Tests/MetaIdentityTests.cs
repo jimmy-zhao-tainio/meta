@@ -1,7 +1,5 @@
-using System.Xml.Linq;
 using Meta.Operations.Domain;
 using Meta.Operations;
-using Meta.Integration;
 using Meta.Surfaces.CSharp;
 using Meta.Surfaces.Sql;
 using Meta.Surfaces.Xml;
@@ -22,17 +20,15 @@ public sealed class MetaIdentityTests
     }
 
     [Fact]
-    public void Identity_EnforcesTheFourHundredFiftyCharacterBoundary()
+    public void Identity_RejectsPaddingAndAcceptsLongRecordIds()
     {
-        Assert.Equal(450, MetaIdentity.MaximumLength);
-        Assert.True(MetaIdentity.IsValid(new string('x', MetaIdentity.MaximumLength)));
-        Assert.False(MetaIdentity.IsValid(new string('x', MetaIdentity.MaximumLength + 1)));
+        Assert.True(MetaIdentity.IsValid(new string('x', 4096)));
         Assert.False(MetaIdentity.IsValid(" padded"));
         Assert.False(MetaIdentity.IsValid("padded "));
     }
 
     [Fact]
-    public void Identity_AcceptsPrintableAsciiAndRejectsOtherCharacters()
+    public void Identity_AcceptsUnicodeAndRejectsControlsAndMalformedText()
     {
         for (var character = ' '; character <= '~'; character++)
         {
@@ -42,8 +38,54 @@ public sealed class MetaIdentityTests
         }
 
         Assert.False(MetaIdentity.IsValid("tab\tcharacter"));
-        Assert.False(MetaIdentity.IsValid("greek-\u03c3"));
-        Assert.False(MetaIdentity.IsValid("sharp-\u00df"));
+        Assert.False(MetaIdentity.IsValid("x\u007fy"));
+        Assert.False(MetaIdentity.IsValid("x\ud800y"));
+        Assert.False(MetaIdentity.IsValid("x\udc00y"));
+        Assert.False(MetaIdentity.IsValid("x\ufffey"));
+        Assert.False(MetaIdentity.IsValid("x\uffffy"));
+        Assert.True(MetaIdentity.IsValid("greek-\u03c3"));
+        Assert.True(MetaIdentity.IsValid("sharp-\u00df"));
+        Assert.True(MetaIdentity.IsValid("plane-\U00010428"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileWorkspaces_PreserveDistinctUnicodeIdsAndTheirRelationships(bool csharp)
+    {
+        var prefix = new string('x', 450);
+        var composed = prefix + "M\u00e5nad";
+        var decomposed = prefix + "Ma\u030anad";
+        var state = WorkspaceTestData.BuildState();
+        var records = state.Instance.GetOrCreateEntityRecords("Node");
+        records[0].Id = composed;
+        records[1].Id = decomposed;
+        records[1].RelationshipIds["ParentId"] = composed;
+        var directory = Directory.CreateTempSubdirectory("meta-unicode-identity-");
+        try
+        {
+            if (csharp)
+            {
+                await CSharpWorkspace.CreateAsync(state, directory.FullName);
+            }
+            else
+            {
+                await XmlWorkspaceWriter.WriteNewAsync(state, directory.FullName);
+            }
+
+            await using IMetaWorkspace source = csharp
+                ? await CSharpWorkspace.OpenAsync(directory.FullName)
+                : await XmlWorkspaceReader.OpenAsync(directory.FullName);
+            var parent = await source.ReadRecordAsync("Node", prefix + "M\u00c5NAD");
+            var child = await source.ReadRecordAsync("Node", prefix + "MA\u030aNAD");
+            Assert.Equal(composed, parent?.Id);
+            Assert.Equal(decomposed, child?.Id);
+            Assert.Equal(composed, child!.RelationshipIds["ParentId"]);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -78,28 +120,22 @@ public sealed class MetaIdentityTests
     }
 
     [Fact]
-    public void XmlInstanceLoad_RejectsIdentityBeyondTheSharedBoundary()
+    public void SqlScriptWriter_EnforcesThePhysicalKeyContract()
     {
         var model = BuildModel();
-        var document = new XDocument(
-            new XElement(
-                "IdentityModel",
-                new XElement(
-                    "ItemList",
-                    new XElement(
-                        "Item",
-                        new XAttribute("Id", new string('x', MetaIdentity.MaximumLength + 1))))));
+        var instance = new GenericInstance { ModelName = model.Name };
+        var record = new GenericRecord { Id = new string('x', 450) };
+        instance.GetOrCreateEntityRecords("Item").Add(record);
+        var state = new InMemoryWorkspace(model, instance);
+        Assert.Contains(record.Id, MetaSqlWriter.Write(state).Data);
+        record.Id += "y";
+        Assert.Contains("450", Assert.Throws<InvalidOperationException>(() => MetaSqlWriter.Write(state)).Message);
+        record.Id = "M\u00e5nad";
+        Assert.Contains("ASCII", Assert.Throws<InvalidOperationException>(() => MetaSqlWriter.Write(state)).Message);
 
-        var exception = Assert.Throws<InvalidDataException>(
-            () => InstanceXmlCodec.MergeDocument(
-                new GenericInstance { ModelName = model.Name },
-                document,
-                model));
-
-        Assert.Contains(
-            MetaIdentity.MaximumLength.ToString(),
-            exception.Message,
-            StringComparison.Ordinal);
+        var optional = WorkspaceTestData.BuildState();
+        optional.Instance.GetOrCreateEntityRecords("Node")[1].RelationshipIds["ParentId"] = string.Empty;
+        Assert.DoesNotContain("UPDATE ", MetaSqlWriter.Write(optional).Data, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

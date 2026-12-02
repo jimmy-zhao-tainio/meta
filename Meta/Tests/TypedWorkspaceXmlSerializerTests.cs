@@ -140,7 +140,7 @@ public sealed class TypedWorkspaceXmlSerializerTests
     }
 
     [Fact]
-    public void Save_RejectsIdentityBeyondTheSharedBoundary()
+    public void Save_RoundTripsIdentityLongerThanASqlKey()
     {
         var tempRoot = CreateTempRoot();
         try
@@ -151,19 +151,16 @@ public sealed class TypedWorkspaceXmlSerializerTests
                 {
                     new Alpha
                     {
-                        Id = new string('x', Meta.Operations.Domain.MetaIdentity.MaximumLength + 1),
-                        Name = "Too long",
+                        Id = new string('x', 450) + "M\u00e5nad",
+                        Name = "Calendar field",
                     },
                 },
             };
 
-            var exception = Assert.Throws<InvalidOperationException>(
-                () => TypedWorkspaceXmlSerializer.Save(model, Path.Combine(tempRoot, "workspace"), FixtureContract(), Binding));
-
-            Assert.Contains(
-                Meta.Operations.Domain.MetaIdentity.MaximumLength.ToString(),
-                exception.Message,
-                StringComparison.Ordinal);
+            var path = Path.Combine(tempRoot, "workspace");
+            TypedWorkspaceXmlSerializer.Save(model, path, FixtureContract(), Binding);
+            var restored = TypedWorkspaceXmlSerializer.Load<TestTypedModel>(path, Binding);
+            Assert.Equal(model.AlphaList[0].Id, Assert.Single(restored.AlphaList).Id);
         }
         finally
         {

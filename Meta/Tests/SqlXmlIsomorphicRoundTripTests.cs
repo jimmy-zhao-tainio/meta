@@ -21,6 +21,50 @@ public sealed class SqlXmlIsomorphicRoundTripTests
     private static readonly SemaphoreSlim TypedSqlWorkspaceGate = new(1, 1);
 
     [Fact]
+    public async Task SqlTextKeyLookupAndMutationRejectUnrepresentableIds()
+    {
+        var server = await ResolveSqlTestConnectionStringAsync()
+            ?? throw new InvalidOperationException("SQL Server is required for the identity boundary test.");
+        var database = "MetaKey" + Guid.NewGuid().ToString("N");
+        var connection = new SqlConnectionStringBuilder(server) { InitialCatalog = database }.ConnectionString;
+        var state = WorkspaceTestData.BuildState();
+        state.Model.Name = database;
+        state.Instance.ModelName = database;
+        var records = state.Instance.GetOrCreateEntityRecords("Node");
+        var boundary = new string('x', 450);
+        records[0].Id = boundary;
+        records[1].RelationshipIds["ParentId"] = boundary;
+        try
+        {
+            await SqlWorkspace.CreateAsync(connection, state);
+            await using (var workspace = await SqlWorkspace.OpenAsync(connection))
+            {
+                Assert.Equal(boundary, (await workspace.ReadRecordAsync("Node", boundary.ToUpperInvariant()))?.Id);
+                foreach (var id in new[] { boundary + "y", "ｃhild" })
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                        await workspace.ReadRecordAsync("Node", id));
+                }
+
+                await Assert.ThrowsAsync<MetaOperationException>(async () =>
+                    await workspace.ExecuteAsync([
+                        new Operation.SetProperty("Node", "child", "RequiredText", "Should roll back"),
+                        new Operation.SetRelationship("Node", "child", "Parent", boundary + "y"),
+                    ]));
+            }
+
+            await using var reopened = await SqlWorkspace.OpenAsync(connection);
+            var child = await reopened.ReadRecordAsync("Node", "child");
+            Assert.Equal("Child", child!.Values["RequiredText"]);
+            Assert.Equal(boundary, child.RelationshipIds["ParentId"]);
+        }
+        finally
+        {
+            await DropDatabaseIfExistsAsync(server, database);
+        }
+    }
+
+    [Fact]
     public async Task SqlWorkspace_CreateBuildsANewDatabaseThroughPrimitiveOperations()
     {
         var baseConnectionString = await ResolveSqlTestConnectionStringAsync();

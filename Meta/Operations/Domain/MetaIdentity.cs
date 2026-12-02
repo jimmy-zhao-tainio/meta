@@ -2,10 +2,6 @@ namespace Meta.Operations.Domain;
 
 public static class MetaIdentity
 {
-    public const int MaximumLength = 450;
-    private const char FirstAllowedCharacter = ' ';
-    private const char LastAllowedCharacter = '~';
-
     public static StringComparer Comparer { get; } =
         StringComparer.OrdinalIgnoreCase;
 
@@ -28,18 +24,19 @@ public static class MetaIdentity
             return false;
         }
 
-        if (value.Length > MaximumLength)
+        for (var index = 0; index < value.Length; index++)
         {
-            error = $"Identity cannot exceed {MaximumLength} characters.";
-            return false;
-        }
-
-        foreach (var character in value)
-        {
-            if (character < FirstAllowedCharacter ||
-                character > LastAllowedCharacter)
+            var character = value[index];
+            if (char.IsSurrogatePair(value, index))
             {
-                error = "Identity can contain only printable ASCII characters.";
+                index++;
+                continue;
+            }
+
+            if (char.IsControl(character) || char.IsSurrogate(character) ||
+                character is '\ufffe' or '\uffff')
+            {
+                error = "Identity contains a control character or invalid Unicode text.";
                 return false;
             }
         }

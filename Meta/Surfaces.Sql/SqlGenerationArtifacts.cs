@@ -9,8 +9,6 @@ namespace Meta.Surfaces.Sql;
 
 internal static class SqlGenerationArtifacts
 {
-    private const string IdentityCollation = "Latin1_General_100_CI_AS_SC";
-
     public static string BuildSchema(InMemoryWorkspace state)
     {
         return DdlSqlServerRenderer.RenderSchema(BuildDdlDatabase(state));
@@ -45,7 +43,7 @@ internal static class SqlGenerationArtifacts
             table.Columns.Add(new DdlColumn
             {
                 Name = "Id",
-                DataType = $"NVARCHAR({MetaIdentity.MaximumLength}) COLLATE {IdentityCollation}",
+                DataType = SqlWorkspaceContract.IdentitySqlType,
                 IsNullable = false,
             });
 
@@ -69,7 +67,7 @@ internal static class SqlGenerationArtifacts
                 table.Columns.Add(new DdlColumn
                 {
                     Name = relationshipName,
-                    DataType = $"NVARCHAR({MetaIdentity.MaximumLength}) COLLATE {IdentityCollation}",
+                    DataType = SqlWorkspaceContract.IdentitySqlType,
                     IsNullable = relationship.IsNullable,
                 });
 
@@ -99,6 +97,7 @@ internal static class SqlGenerationArtifacts
 
             foreach (var row in records.OrderBy(record => record.Id, StringComparer.OrdinalIgnoreCase))
             {
+                var idLiteral = ToIdentityLiteral(row.Id);
                 var statement = new DdlInsertStatement
                 {
                     Schema = "dbo",
@@ -109,12 +108,12 @@ internal static class SqlGenerationArtifacts
                     Schema = "dbo",
                     TableName = entity.Name,
                     WhereColumnName = "Id",
-                    WhereSqlLiteral = ToSqlLiteral(row.Id),
+                    WhereSqlLiteral = idLiteral,
                 };
                 statement.Values.Add(new DdlInsertValue
                 {
                     ColumnName = "Id",
-                    SqlLiteral = ToSqlLiteral(row.Id),
+                    SqlLiteral = idLiteral,
                 });
 
                 foreach (var property in entity.Properties
@@ -141,7 +140,7 @@ internal static class SqlGenerationArtifacts
                         SqlLiteral = relationship.IsNullable
                             ? "NULL"
                             : row.RelationshipIds.TryGetValue(relationshipName, out var relationshipValue)
-                                ? ToSqlLiteral(relationshipValue)
+                                ? ToIdentityLiteral(relationshipValue)
                                 : "NULL",
                     });
 
@@ -152,7 +151,7 @@ internal static class SqlGenerationArtifacts
                         deferredRelationships.Values.Add(new DdlInsertValue
                         {
                             ColumnName = relationshipName,
-                            SqlLiteral = ToSqlLiteral(deferredRelationshipValue),
+                            SqlLiteral = ToIdentityLiteral(deferredRelationshipValue),
                         });
                     }
                 }
@@ -215,6 +214,9 @@ internal static class SqlGenerationArtifacts
             result.Add(entity);
         }
     }
+
+    private static string ToIdentityLiteral(string value) =>
+        ToSqlLiteral(SqlWorkspaceContract.RequireIdentity(value, "Record identity."));
 
     private static string ToSqlLiteral(string? value)
     {

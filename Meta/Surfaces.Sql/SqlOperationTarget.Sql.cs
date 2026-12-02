@@ -365,9 +365,9 @@ internal sealed partial class SqlOperationTarget
 
     private static SqlParameter IdentityParameter(string name, string value)
     {
-        return new SqlParameter(name, SqlDbType.NVarChar, MetaIdentity.MaximumLength)
+        return new SqlParameter(name, SqlDbType.NVarChar, SqlWorkspaceContract.MaximumIdentityLength)
         {
-            Value = MetaIdentity.Require(value, "Record identity."),
+            Value = SqlWorkspaceContract.RequireIdentity(value, "Record identity."),
         };
     }
 

@@ -347,7 +347,7 @@ internal sealed class SqlWorkspaceConnection : IMetaWorkspaceSource, IAsyncDispo
                 _transaction,
                 _schema,
                 entity,
-                MetaIdentity.Require(id, "Record Id."),
+                SqlWorkspaceContract.RequireIdentity(id, "Record Id."),
                 cancellationToken)
             .ConfigureAwait(false);
     }

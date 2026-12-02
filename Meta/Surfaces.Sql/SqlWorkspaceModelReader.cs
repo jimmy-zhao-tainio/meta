@@ -384,7 +384,7 @@ internal static class SqlWorkspaceModelReader
         RequireNVarChar(
             entityName,
             idColumn,
-            MetaIdentity.MaximumLength,
+            SqlWorkspaceContract.MaximumIdentityLength,
             SqlWorkspaceContract.CaseInsensitiveCollation);
         var primaryKeyColumns = columns
             .Where(column => column.IsPrimaryKey)
@@ -409,7 +409,7 @@ internal static class SqlWorkspaceModelReader
                 entityName,
                 column,
                 relationshipColumns.Contains(column.Name)
-                    ? MetaIdentity.MaximumLength
+                    ? SqlWorkspaceContract.MaximumIdentityLength
                     : -1,
                 relationshipColumns.Contains(column.Name)
                     ? SqlWorkspaceContract.CaseInsensitiveCollation
