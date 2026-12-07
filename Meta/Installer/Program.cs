@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Meta.Core.Presentation;
 using Microsoft.Win32;
+
+[assembly: SupportedOSPlatform("windows")]
 
 var presenter = new ConsolePresenter();
 
