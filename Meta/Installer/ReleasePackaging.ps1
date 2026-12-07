@@ -5,7 +5,7 @@ function New-ReleaseRestoreArguments {
         if (!(Test-Path -LiteralPath $_ -PathType Container)) { throw "Missing local NuGet feed '$_'." }
         (Resolve-Path -LiteralPath $_).ProviderPath
     })
-    if (${env:ProgramFiles(x86)}) {
+    if (!$sources -and ${env:ProgramFiles(x86)}) {
         $vs = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\NuGetPackages'
         if (Test-Path -LiteralPath $vs -PathType Container) { $sources += $vs }
     }
