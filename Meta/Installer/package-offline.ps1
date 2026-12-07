@@ -98,7 +98,8 @@ function New-OfflineZip {
     }
 }
 
-$restoreDirectory = Join-Path $publishRoot ('restore-' + [guid]::NewGuid().ToString('N'))
+$restoreRoot = [IO.Path]::GetTempPath()
+$restoreDirectory = Join-Path $restoreRoot ('metapkg-' + [guid]::NewGuid().ToString('N').Substring(0,12))
 [void][IO.Directory]::CreateDirectory($restoreDirectory)
 $previousWorkloadCheck = $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE
 $previousRevocationMode = $env:NUGET_CERT_REVOCATION_MODE
@@ -176,5 +177,5 @@ if (-not $SelfContained) {
 } finally {
     $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = $previousWorkloadCheck
     $env:NUGET_CERT_REVOCATION_MODE = $previousRevocationMode
-    Remove-DirectoryUnderRoot -Path $restoreDirectory -Root $publishRoot
+    Remove-DirectoryUnderRoot -Path $restoreDirectory -Root $restoreRoot
 }

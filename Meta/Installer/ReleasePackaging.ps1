@@ -21,6 +21,7 @@ function New-ReleaseRestoreArguments {
     $path = Join-Path $Directory 'NuGet.Config'
     $config.Save($path)
     Write-Host "Restoring from the NuGet cache and local folders: $($sources -join ', ')"
+    '--artifacts-path', (Join-Path $Directory 'build'),
     "-p:RestoreConfigFile=$path", '-p:RestoreNoHttpCache=true', '-p:NuGetAudit=false',
         '-p:MetaUseSdkRoslyn=true', '-p:ProduceReferenceAssembly=false', '-m:1', '-nr:false'
 }
