@@ -30,6 +30,8 @@ try
     var tools = new[]
     {
         new ToolSpec("meta.exe"),
+        new ToolSpec("meta-cli.exe"),
+        new ToolSpec("meta-mesh.exe"),
         new ToolSpec("meta-weave.exe"),
         new ToolSpec("meta-docs.exe"),
     };
@@ -89,7 +91,7 @@ static void PrintHelp(ConsolePresenter presenter)
     presenter.WriteUsage("install-meta.exe");
     presenter.WriteInfo(string.Empty);
     presenter.WriteInfo("Notes:");
-    presenter.WriteInfo("  Installs meta.exe, meta-weave.exe, and meta-docs.exe into %LOCALAPPDATA%\\meta\\bin.");
+    presenter.WriteInfo("  Installs meta.exe, meta-cli.exe, meta-mesh.exe, meta-weave.exe, and meta-docs.exe into %LOCALAPPDATA%\\meta\\bin.");
     presenter.WriteInfo("  Adds that directory to the user PATH if it is missing.");
     presenter.WriteInfo("  Copies all files from payload\\meta\\bin beside install-meta.exe.");
     presenter.WriteNext("keep install-meta.exe and payload\\meta\\bin together");

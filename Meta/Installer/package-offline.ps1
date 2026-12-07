@@ -1,7 +1,8 @@
 param(
     [switch] $ReadyToRun,
     [switch] $SelfContained,
-    [switch] $SingleFile
+    [switch] $SingleFile,
+    [string[]] $PackageDirectory = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -9,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..\..')).Path
 $publishRoot = Join-Path $repoRoot 'Meta\Installer\bin\publish'
+. (Join-Path $scriptDir 'ReleasePackaging.ps1')
 $packageFlavor = if ($SelfContained) {
     if ($SingleFile) { 'self-contained-singlefile' } else { 'self-contained-shared' }
 }
@@ -96,6 +98,16 @@ function New-OfflineZip {
     }
 }
 
+$restoreDirectory = Join-Path $publishRoot ('restore-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($restoreDirectory)
+$previousWorkloadCheck = $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE
+$previousRevocationMode = $env:NUGET_CERT_REVOCATION_MODE
+try {
+$env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = 'true'
+$env:NUGET_CERT_REVOCATION_MODE = 'offline'
+$restoreArgs = @(New-ReleaseRestoreArguments $restoreDirectory $PackageDirectory)
+$meta = Get-ReleaseProduct 'meta' $repoRoot
+
 Remove-DirectoryUnderRoot -Path $outDir -Root $publishRoot
 New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
 
@@ -105,26 +117,33 @@ Write-Host "PublishSingleFile payload: $payloadPublishSingleFile"
 Write-Host "PublishReadyToRun: $publishReadyToRun"
 
 Write-Host 'Publishing install-meta.exe...'
-dotnet publish (Join-Path $repoRoot 'Meta\Installer\Meta.Installer.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$installerPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateInstallMetaPublishDir=false -o $outDir
+dotnet publish (Join-Path $repoRoot 'Meta\Installer\Meta.Installer.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$installerPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateInstallMetaPublishDir=false -o $outDir @restoreArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host 'Publishing meta.exe payload...'
-dotnet publish (Join-Path $repoRoot 'Meta\Cli\Meta.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaPublishDir=false -o $payloadDir
+dotnet publish (Join-Path $repoRoot 'Meta\Cli\Meta.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaPublishDir=false -o $payloadDir @restoreArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host 'Publishing meta-weave.exe payload...'
-dotnet publish (Join-Path $repoRoot 'MetaWeave\Cli\MetaWeave.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaWeavePublishDir=false -o $payloadDir
+dotnet publish (Join-Path $repoRoot 'MetaWeave\Cli\MetaWeave.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaWeavePublishDir=false -o $payloadDir @restoreArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host 'Publishing meta-docs.exe payload...'
-dotnet publish (Join-Path $repoRoot 'MetaDocs\Cli\MetaDocs.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaDocsPublishDir=false -o $payloadDir
+dotnet publish (Join-Path $repoRoot 'MetaDocs\Cli\MetaDocs.Cli.csproj') -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -p:UpdateMetaDocsPublishDir=false -o $payloadDir @restoreArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+foreach ($tool in @('MetaCli', 'MetaMesh')) {
+    dotnet publish (Join-Path $repoRoot "$tool\Cli\$tool.Cli.csproj") -c Release -r win-x64 --self-contained $publishSelfContained -p:UseAppHost=true -p:PublishSingleFile=$payloadPublishSingleFile -p:IncludeNativeLibrariesForSelfExtract=$includeNativeLibrariesForSelfExtract -p:PublishReadyToRun=$publishReadyToRun -o $payloadDir @restoreArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+foreach ($model in @('MetaCli', 'MetaDocs', 'MetaMesh', 'MetaWeave')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot "$model\Workspace") -Destination (Join-Path $payloadDir $model) -Recurse
+}
+Write-ReleaseManifest -Path (Join-Path $payloadDir 'meta.release.xml') -Flavor $packageFlavor -Products @($meta)
 
 Write-Host 'Removing debug symbol files (*.pdb) from release payload...'
 Get-ChildItem -LiteralPath $outDir -Recurse -Filter '*.pdb' -File | Remove-Item -Force
-
-Write-Host 'Removing old local zip packages...'
-Get-ChildItem -LiteralPath $publishRoot -Filter 'meta-offline-win-x64-*.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
 Write-Host 'Creating zipped offline package...'
 $items = @(
@@ -153,4 +172,9 @@ Write-Host '  payload\meta\bin\...'
 if (-not $SelfContained) {
     Write-Host ''
     Write-Host 'Requires .NET 8 runtime on the target machine.'
+}
+} finally {
+    $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = $previousWorkloadCheck
+    $env:NUGET_CERT_REVOCATION_MODE = $previousRevocationMode
+    Remove-DirectoryUnderRoot -Path $restoreDirectory -Root $publishRoot
 }
