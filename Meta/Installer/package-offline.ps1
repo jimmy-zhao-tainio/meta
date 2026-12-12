@@ -20,13 +20,7 @@ $payloadDir = Join-Path $outDir 'payload\meta\bin'
 $packageDate = Get-Date -Format 'yyyy-MM-dd'
 $zipPath = Join-Path $publishRoot "meta-offline-win-x64-$packageDate-$packageFlavor.zip"
 $installerProject = Join-Path $PSScriptRoot 'Meta.Installer.csproj'
-$cliProjects = @(
-    'Meta\Cli\Meta.Cli.csproj'
-    'MetaCli\Cli\MetaCli.Cli.csproj'
-    'MetaMesh\Cli\MetaMesh.Cli.csproj'
-    'MetaWeave\Cli\MetaWeave.Cli.csproj'
-    'MetaDocs\Cli\MetaDocs.Cli.csproj'
-)
+$cliProjects = @(Get-MetaReleaseCliProjects)
 $meta = Get-ReleaseProduct 'meta' $repoRoot
 
 if ($ReadyToRun -or $SelfContained -or $SingleFile) {
@@ -73,9 +67,7 @@ if ($ReadyToRun -or $SelfContained -or $SingleFile) {
     }
 }
 
-foreach ($model in @('MetaCli', 'MetaDocs', 'MetaMesh', 'MetaWeave')) {
-    Copy-ReleaseFiles -SourceDirectory (Join-Path $repoRoot "$model\Workspace") -DestinationDirectory (Join-Path $payloadDir $model)
-}
+Copy-MetaReleaseWorkspaces -MetaRoot $repoRoot -DestinationDirectory $payloadDir
 Write-ReleaseManifest -Path (Join-Path $payloadDir 'meta.release.xml') -Flavor $packageFlavor -Products @($meta)
 
 New-ReleaseZip -SourceDirectory $outDir -DestinationPath $zipPath

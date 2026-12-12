@@ -1,3 +1,19 @@
+function Get-MetaReleaseCliProjects {
+    'Meta\Cli\Meta.Cli.csproj'
+    'MetaCli\Cli\MetaCli.Cli.csproj'
+    'MetaMesh\Cli\MetaMesh.Cli.csproj'
+    'MetaWeave\Cli\MetaWeave.Cli.csproj'
+    'MetaDocs\Cli\MetaDocs.Cli.csproj'
+}
+
+function Copy-MetaReleaseWorkspaces {
+    param([string] $MetaRoot, [string] $DestinationDirectory)
+
+    foreach ($model in @('MetaCli', 'MetaDocs', 'MetaMesh', 'MetaWeave')) {
+        Copy-ReleaseFiles -SourceDirectory (Join-Path $MetaRoot "$model\Workspace") -DestinationDirectory (Join-Path $DestinationDirectory $model)
+    }
+}
+
 function Remove-DirectoryUnderRoot {
     param([string] $Path, [string] $Root)
 
