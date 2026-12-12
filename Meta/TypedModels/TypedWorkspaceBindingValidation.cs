@@ -6,16 +6,6 @@ namespace Meta.TypedModels;
 /// <summary>Nonreflective integrity checks shared by generated typed workspace bindings.</summary>
 public static class TypedWorkspaceBindingValidation
 {
-    public static void RequireContract(GenericModel contract, string expectedSignature)
-    {
-        ArgumentNullException.ThrowIfNull(contract);
-        if (!string.Equals(contract.ComputeContractSignature(), expectedSignature, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                "The selected workspace model does not match the generated binding contract. Regenerate the binding for the selected model.");
-        }
-    }
-
     public static void RequireValid(InMemoryWorkspace state)
     {
         ArgumentNullException.ThrowIfNull(state);

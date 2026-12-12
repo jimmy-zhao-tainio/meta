@@ -3,11 +3,11 @@
 namespace MetaTypedModelsSqlOrchestrationProof;
 public sealed class MetaTypedModelsSqlOrchestrationProofWorkspaceBinding : global::Meta.TypedModels.ITypedWorkspaceBinding<global::MetaTypedModelsSqlOrchestrationProof.MetaTypedModelsSqlOrchestrationProofModel>
 {
-    private const string ContractSignature = "6d6f64656c7c4d65746154797065644d6f64656c7353716c4f726368657374726174696f6e50726f6f660a656e746974797c4974656d7c4974656d4c6973740a70726f70657274797c4974656d7c4e6f74657c6e756c6c61626c65";
     public global::MetaTypedModelsSqlOrchestrationProof.MetaTypedModelsSqlOrchestrationProofModel Read(global::Meta.Operations.Domain.InMemoryWorkspace state)
     {
         global::System.ArgumentNullException.ThrowIfNull(state);
-        global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireContract(state.Model, ContractSignature);
+        if (!string.Equals(state.Model.Name, "MetaTypedModelsSqlOrchestrationProof", global::System.StringComparison.Ordinal))
+            throw new global::System.InvalidOperationException("This binding requires the 'MetaTypedModelsSqlOrchestrationProof' model.");
         global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireValid(state);
         var typed = new global::MetaTypedModelsSqlOrchestrationProof.MetaTypedModelsSqlOrchestrationProofModel();
         var index0 = new global::System.Collections.Generic.Dictionary<string, global::MetaTypedModelsSqlOrchestrationProof.Item>(global::Meta.Operations.Domain.MetaIdentity.Comparer);
@@ -28,10 +28,10 @@ public sealed class MetaTypedModelsSqlOrchestrationProofWorkspaceBinding : globa
     public global::Meta.Operations.Domain.InMemoryWorkspace Write(global::MetaTypedModelsSqlOrchestrationProof.MetaTypedModelsSqlOrchestrationProofModel model, global::Meta.Operations.Domain.GenericModel contract)
     {
         global::System.ArgumentNullException.ThrowIfNull(model);
-        global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireContract(contract, ContractSignature);
+        global::System.ArgumentNullException.ThrowIfNull(contract);
         var instance = new global::Meta.Operations.Domain.GenericInstance
         {
-            ModelName = contract.Name
+            ModelName = "MetaTypedModelsSqlOrchestrationProof"
         };
         var index0 = global::Meta.TypedModels.TypedWorkspaceBindingValidation.Index(model.ItemList, row => row.Id, "Item");
         foreach (var row in global::Meta.TypedModels.TypedWorkspaceBindingValidation.Ordered(index0))

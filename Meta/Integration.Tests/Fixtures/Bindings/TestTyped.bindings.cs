@@ -3,11 +3,11 @@
 namespace TestTyped;
 public sealed class TestTypedWorkspaceBinding : global::Meta.TypedModels.ITypedWorkspaceBinding<global::TestTyped.TestTypedModel>
 {
-    private const string ContractSignature = "6d6f64656c7c5465737454797065640a656e746974797c416c7068617c416c7068614c6973740a70726f70657274797c416c7068617c4e616d657c72657175697265640a70726f70657274797c416c7068617c4e6f74657c6e756c6c61626c650a72656c6174696f6e736869707c416c7068617c426574617c506172656e7449647c6e756c6c61626c650a656e746974797c426574617c426574614c6973740a70726f70657274797c426574617c4e616d657c7265717569726564";
     public global::TestTyped.TestTypedModel Read(global::Meta.Operations.Domain.InMemoryWorkspace state)
     {
         global::System.ArgumentNullException.ThrowIfNull(state);
-        global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireContract(state.Model, ContractSignature);
+        if (!string.Equals(state.Model.Name, "TestTyped", global::System.StringComparison.Ordinal))
+            throw new global::System.InvalidOperationException("This binding requires the 'TestTyped' model.");
         global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireValid(state);
         var typed = new global::TestTyped.TestTypedModel();
         var index0 = new global::System.Collections.Generic.Dictionary<string, global::TestTyped.Alpha>(global::Meta.Operations.Domain.MetaIdentity.Comparer);
@@ -47,10 +47,10 @@ public sealed class TestTypedWorkspaceBinding : global::Meta.TypedModels.ITypedW
     public global::Meta.Operations.Domain.InMemoryWorkspace Write(global::TestTyped.TestTypedModel model, global::Meta.Operations.Domain.GenericModel contract)
     {
         global::System.ArgumentNullException.ThrowIfNull(model);
-        global::Meta.TypedModels.TypedWorkspaceBindingValidation.RequireContract(contract, ContractSignature);
+        global::System.ArgumentNullException.ThrowIfNull(contract);
         var instance = new global::Meta.Operations.Domain.GenericInstance
         {
-            ModelName = contract.Name
+            ModelName = "TestTyped"
         };
         var index0 = global::Meta.TypedModels.TypedWorkspaceBindingValidation.Index(model.AlphaList, row => row.Id, "Alpha");
         var index1 = global::Meta.TypedModels.TypedWorkspaceBindingValidation.Index(model.BetaList, row => row.Id, "Beta");

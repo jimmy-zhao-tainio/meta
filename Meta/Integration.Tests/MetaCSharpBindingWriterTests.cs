@@ -23,6 +23,8 @@ public sealed class MetaCSharpBindingWriterTests
         Assert.DoesNotContain("Microsoft.CodeAnalysis", source.Value);
         Assert.DoesNotContain("System.Reflection", source.Value);
         Assert.DoesNotContain("Activator", source.Value);
+        Assert.DoesNotContain("ContractSignature", source.Value);
+        Assert.DoesNotContain("RequireContract", source.Value);
 
         var reordered = state.Model.Clone();
         reordered.Entities.Reverse();
@@ -196,7 +198,7 @@ public sealed class MetaCSharpBindingWriterTests
 
                 var valid = State();
                 var duplicate = binding.Read(valid);
-                duplicate.classList.Add(new global::@namespace.@class { Id = "SOURCE" });
+                duplicate.classList.Add(duplicate.classList[0]);
                 Reject(() => binding.Write(duplicate, valid.Model), "duplicate typed IDs");
                 var noId = binding.Read(valid);
                 noId.classList[0].Id = null!;
@@ -221,10 +223,19 @@ public sealed class MetaCSharpBindingWriterTests
                 badGeneric = State();
                 badGeneric.Instance.RecordsByEntity["class"][0].RelationshipIds.Remove("TargetId");
                 Reject(() => binding.Read(badGeneric), "missing generic required relationship");
-                var stale = State();
-                stale.Model.Entities[0].Properties.Add(new GenericProperty { Name = "Added", IsNullable = true });
-                Reject(() => binding.Read(stale), "stale read schema");
-                Reject(() => binding.Write(binding.Read(valid), stale.Model), "stale write schema");
+                var extended = State();
+                var added = new GenericProperty { Name = "Added", IsNullable = true };
+                extended.Model.Entities[0].Properties.Add(added);
+                var projected = binding.Read(extended);
+                Check(InMemoryWorkspaceComparer.FindDifference(extended, binding.Write(projected, extended.Model)) is null,
+                    "unpopulated optional property on the selected contract");
+                added.IsNullable = false;
+                Reject(() => binding.Read(extended), "missing required value in selected workspace");
+                Reject(() => binding.Write(projected, extended.Model), "missing required value on selected contract");
+                var other = State();
+                other.Model.Name = other.Instance.ModelName = "OtherModel";
+                Reject(() => binding.Read(other), "different model on read");
+                Reject(() => binding.Write(projected, other.Model), "different model on write");
                 var graph = binding.Read(State());
                 var collections = new Collections(graph);
                 global::@namespace.namespaceModelAccess.VisitCollections(collections);

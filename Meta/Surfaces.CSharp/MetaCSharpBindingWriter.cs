@@ -71,11 +71,11 @@ public static partial class MetaCSharpBindingWriter
         Line("public sealed class " + Id(model.Name + "WorkspaceBinding") +
              " : global::Meta.TypedModels.ITypedWorkspaceBinding<" + modelType + ">");
         Line("{");
-        Line("    private const string ContractSignature = " + Quote(model.ComputeContractSignature()) + ";");
         Line("    public " + modelType + " Read(" + Domain + "InMemoryWorkspace state)");
         Line("    {");
         Line("        global::System.ArgumentNullException.ThrowIfNull(state);");
-        Line("        " + Rules + ".RequireContract(state.Model, ContractSignature);");
+        Line("        if (!string.Equals(state.Model.Name, " + Quote(model.Name) + ", global::System.StringComparison.Ordinal))");
+        Line("            throw new global::System.InvalidOperationException(" + Quote($"This binding requires the '{model.Name}' model.") + ");");
         Line("        " + Rules + ".RequireValid(state);");
         Line("        var typed = new " + modelType + "();");
         for (var index = 0; index < entities.Count; index++)
@@ -116,8 +116,8 @@ public static partial class MetaCSharpBindingWriter
         Line("    public " + Domain + "InMemoryWorkspace Write(" + modelType + " model, " + Domain + "GenericModel contract)");
         Line("    {");
         Line("        global::System.ArgumentNullException.ThrowIfNull(model);");
-        Line("        " + Rules + ".RequireContract(contract, ContractSignature);");
-        Line("        var instance = new " + Domain + "GenericInstance { ModelName = contract.Name };");
+        Line("        global::System.ArgumentNullException.ThrowIfNull(contract);");
+        Line("        var instance = new " + Domain + "GenericInstance { ModelName = " + Quote(model.Name) + " };");
         for (var index = 0; index < entities.Count; index++)
         {
             var entity = entities[index];
