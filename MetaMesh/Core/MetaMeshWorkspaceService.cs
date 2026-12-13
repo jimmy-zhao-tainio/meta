@@ -310,7 +310,8 @@ public sealed class MetaMeshWorkspaceService
         string operationName,
         MetaMeshWorkspaceContext context,
         IMetaMeshRunObserver? observer = null,
-        bool attachToConsole = false)
+        bool attachToConsole = false,
+        IReadOnlyDictionary<string, string>? stepEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(context);
@@ -329,14 +330,16 @@ public sealed class MetaMeshWorkspaceService
                 plan.Steps.Count,
                 step.Name,
                 FormatCommand(step.Executable, step.Arguments),
-                step.WorkingDirectory));
+                step.WorkingDirectory,
+                step.Description));
             var result = RunProcess(
                 step.Name,
                 step.Executable,
                 step.Arguments,
                 step.WorkingDirectory,
                 step.ExpectedExitCode,
-                attachToConsole);
+                attachToConsole,
+                stepEnvironment);
             observer?.StepCompleted(result);
             stepResults.Add(result);
             if (!result.Succeeded)
@@ -416,6 +419,7 @@ public sealed class MetaMeshWorkspaceService
                                      ?? throw new InvalidOperationException($"Executable '{executable}' for step '{step.Name}' was not found.");
             plannedSteps.Add(new MetaMeshPlannedStep(
                 step.Name,
+                NormalizeOptional(step.Description),
                 resolvedExecutable,
                 arguments,
                 workingDirectory,
@@ -431,28 +435,46 @@ public sealed class MetaMeshWorkspaceService
         string arguments,
         string workingDirectory,
         int expectedExitCode,
-        bool attachToConsole)
+        bool attachToConsole,
+        IReadOnlyDictionary<string, string>? stepEnvironment)
     {
         var startInfo = new ProcessStartInfo
         {
             FileName = executable,
             Arguments = arguments,
             WorkingDirectory = workingDirectory,
-            RedirectStandardOutput = !attachToConsole,
-            RedirectStandardError = !attachToConsole,
+            RedirectStandardOutput = !attachToConsole || Console.IsOutputRedirected,
+            RedirectStandardError = !attachToConsole || Console.IsErrorRedirected,
             UseShellExecute = false,
-            CreateNoWindow = !attachToConsole,
+            CreateNoWindow = !attachToConsole || Console.IsOutputRedirected,
         };
+        if (stepEnvironment is not null)
+            foreach (var (name, value) in stepEnvironment)
+                startInfo.Environment[name] = value;
 
         using var process = Process.Start(startInfo)
                             ?? throw new InvalidOperationException($"Could not start operation step '{stepName}'.");
-        var stdout = attachToConsole ? null : process.StandardOutput.ReadToEndAsync();
-        var stderr = attachToConsole ? null : process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-
-        var output = attachToConsole
-            ? string.Empty
-            : stdout!.GetAwaiter().GetResult() + stderr!.GetAwaiter().GetResult();
+        string output;
+        if (attachToConsole)
+        {
+            // Windowless Windows hosts can lose inherited handles. Forward their pipes
+            // as bytes so partial lines, whitespace and the child's encoding survive.
+            var stdout = startInfo.RedirectStandardOutput
+                ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardOutput())
+                : Task.CompletedTask;
+            var stderr = startInfo.RedirectStandardError
+                ? process.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError())
+                : Task.CompletedTask;
+            Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).GetAwaiter().GetResult();
+            output = string.Empty;
+        }
+        else
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            output = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
+        }
         return new MetaMeshRunStepResult(
             stepName,
             FormatCommand(executable, arguments),
@@ -1216,6 +1238,7 @@ public sealed class MetaMeshWorkspaceService
 
     private sealed record MetaMeshPlannedStep(
         string Name,
+        string? Description,
         string Executable,
         string Arguments,
         string WorkingDirectory,

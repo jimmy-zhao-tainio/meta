@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Meta.Core.Presentation;
 using MetaCli.Core;
 using MetaMesh.Core;
@@ -241,50 +242,41 @@ internal static class Program
     {
         var context = ResolveWorkspaceContext(invocation);
         var operationName = invocation.Required("operation");
-        var verbose = invocation.Flag("verbose");
-        Presenter.WriteInfo($"Operation: {operationName}");
+        const string verbosity = "META_MESH_VERBOSE";
+        var nested = bool.TryParse(Environment.GetEnvironmentVariable(verbosity), out var inherited);
+        var verbose = invocation.Flag("verbose") || inherited;
+        var announce = verbose || !nested;
+        if (announce)
+            Presenter.WriteInfo($"Operation: {operationName}");
 
-        using var progress = verbose ? null : MetaMeshRunProgressRenderer.TryCreate();
+        var observer = new ConsoleRunObserver(operationName, verbose);
+        var elapsed = Stopwatch.StartNew();
         try
         {
-            IMetaMeshRunObserver observer = progress is null
-                ? new ConsoleRunObserver()
-                : new ProgressRunObserver(progress);
-            var result = Service.RunOperation(
-                model,
-                operationName,
-                context,
-                observer,
-                attachToConsole: verbose);
-            progress?.Complete(failed: !result.Succeeded);
+            // Nested operations inherit the requested detail level. Keep their output live
+            // in both a console and hosts that read the native process through pipes.
+            var result = Service.RunOperation(model, operationName, context, observer, attachToConsole: true,
+                stepEnvironment: new Dictionary<string, string> { [verbosity] = verbose.ToString() });
             if (!result.Succeeded)
             {
-                WriteFailedStepOutput(result);
+                var failed = result.Steps.Last();
+                if (!announce && failed.Name == operationName)
+                    throw new MetaCliExitException(4);
+                Presenter.WriteInfo($"Failed step: {failed.Name}");
                 throw new MetaCliExitException(4, $"Operation '{result.OperationName}' failed.");
             }
 
-            WriteRunSummary(result);
+            if (announce)
+                WriteRunSummary(result, elapsed.Elapsed);
         }
         catch (MetaMeshWorkspaceIssueException exception)
         {
-            progress?.Complete(failed: true);
             WriteWorkspaceIssues(exception.Issues);
             throw new MetaCliExitException(2, exception.Message);
         }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
         {
-            progress?.Complete(failed: true);
             throw new MetaCliExitException(2, exception.Message);
-        }
-        catch (ArgumentException exception)
-        {
-            progress?.Complete(failed: true);
-            throw new MetaCliExitException(2, exception.Message);
-        }
-        catch
-        {
-            progress?.Complete(failed: true);
-            throw;
         }
     }
 
@@ -499,67 +491,30 @@ internal static class Program
         }
     }
 
-    private sealed class ConsoleRunObserver : IMetaMeshRunObserver
+    private sealed class ConsoleRunObserver(string operation, bool verbose) : IMetaMeshRunObserver
     {
+        private readonly Stopwatch elapsed = new();
+
         public void StepStarted(MetaMeshRunStepStart step)
         {
-            Presenter.WriteInfo($"  {step.Name}");
+            if (verbose || step.Total != 1 || step.Name != operation)
+                Presenter.WriteInfo($"[{step.Index}/{step.Total}]  {(verbose ? step.Name : step.Description ?? step.Name)}");
+            if (verbose)
+                Presenter.WriteInfo($"  Working directory: {step.WorkingDirectory}");
+
+            elapsed.Restart();
         }
 
         public void StepCompleted(MetaMeshRunStepResult step)
         {
-            if (!string.IsNullOrWhiteSpace(step.Output))
-            {
-                foreach (var line in step.Output.Replace("\r\n", "\n").Split('\n'))
-                {
-                    if (!string.IsNullOrWhiteSpace(line))
-                    {
-                        Presenter.WriteInfo("      " + line);
-                    }
-                }
-            }
+            if (verbose)
+                Presenter.WriteInfo($"  exit-code {step.ExitCode}  elapsed {elapsed.Elapsed:hh\\:mm\\:ss\\.fff}");
         }
     }
 
-    private sealed class ProgressRunObserver(MetaMeshRunProgressRenderer progress) : IMetaMeshRunObserver
+    private static void WriteRunSummary(MetaMeshRunResult result, TimeSpan elapsed)
     {
-        public void StepStarted(MetaMeshRunStepStart step)
-        {
-            progress.StepStarted(step.Index, step.Total, step.Name);
-        }
-
-        public void StepCompleted(MetaMeshRunStepResult step)
-        {
-            progress.StepCompleted(step.Name, step.Succeeded);
-        }
-    }
-
-    private static void WriteRunSummary(MetaMeshRunResult result)
-    {
-        Presenter.WriteInfo($"{result.Steps.Count} {Pluralize(result.Steps.Count, "step", "steps")} completed.");
-    }
-
-    private static void WriteFailedStepOutput(MetaMeshRunResult result)
-    {
-        var failed = result.Steps.FirstOrDefault(static step => !step.Succeeded);
-        if (failed is null)
-        {
-            return;
-        }
-
-        Presenter.WriteInfo($"Failed step: {failed.Name}");
-        if (string.IsNullOrWhiteSpace(failed.Output))
-        {
-            return;
-        }
-
-        foreach (var line in failed.Output.Replace("\r\n", "\n").Split('\n'))
-        {
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                Presenter.WriteInfo("  " + line);
-            }
-        }
+        Presenter.WriteInfo($"{result.Steps.Count} {Pluralize(result.Steps.Count, "step", "steps")} completed.  {elapsed:hh\\:mm\\:ss}");
     }
 
     private static string Pluralize(int count, string singular, string plural) =>

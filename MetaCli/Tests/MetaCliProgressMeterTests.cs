@@ -5,6 +5,20 @@ namespace MetaCli.Tests;
 public sealed class MetaCliProgressMeterTests
 {
     [Fact]
+    public void LiveMeterShowsActualCountsAndElapsedTimeWithOrWithoutRoomForTheRail()
+    {
+        string Render(int width, bool unicode = true) => MetaCliProgressFormatter.BuildRunning(
+            "Checks", 50, 100, "4 running", '/', 20, unicode, TimeSpan.FromSeconds(74), width);
+
+        Assert.Equal("Checks ━━━━━━━━━━────────── 50/100  4 running  01:14", Render(80));
+        Assert.Equal("Checks [==========/---------] 50/100  4 running  01:14", Render(80, false));
+        Assert.Equal("Checks  50/100  4 running  01:14", Render(36));
+        Assert.StartsWith("50/100", Render(10));
+        Assert.Equal("Saving  /  01:14", MetaCliProgressFormatter.BuildRunning(
+            "Saving", 0, 0, null, '/', 20, true, TimeSpan.FromSeconds(74), 80));
+    }
+
+    [Fact]
     public void RunningMeterPlacesTheSpinnerAtTheCompletedFrontier()
     {
         var line = MetaCliProgressFormatter.BuildRunning(

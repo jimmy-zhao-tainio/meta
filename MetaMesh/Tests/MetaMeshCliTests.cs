@@ -151,7 +151,7 @@ public sealed class MetaMeshCliTests
             var operation = RunCli($"add-operation --workspace \"{meshPath}\" --name refresh-docs --description \"Refresh docs\"");
             Assert.Equal(0, operation.ExitCode);
 
-            var step = RunCli($"add-step --workspace \"{meshPath}\" --operation refresh-docs --name echo --executable cmd.exe --arguments \"/c echo hello {{workspace:docs.location}}\"");
+            var step = RunCli($"add-step --workspace \"{meshPath}\" --operation refresh-docs --name echo --description \"Show document location\" --executable cmd.exe --arguments \"/c echo hello {{workspace:docs.location}}\"");
             Assert.Equal(0, step.ExitCode);
             Assert.Contains("Ok", step.Output);
             Assert.DoesNotContain("Operations:", step.Output);
@@ -197,7 +197,7 @@ public sealed class MetaMeshCliTests
             var run = RunCli($"run --workspace \"{meshPath}\" --operation refresh-docs");
             Assert.Equal(0, run.ExitCode);
             Assert.Contains("Operation: refresh-docs", run.Output);
-            Assert.Contains("  echo", run.Output);
+            Assert.Contains("[1/1]  Show document location", run.Output);
             Assert.DoesNotContain("exit-code", run.Output);
             Assert.DoesNotContain("elapsed", run.Output);
             Assert.Contains("hello", run.Output);
@@ -206,8 +206,12 @@ public sealed class MetaMeshCliTests
             var verboseRun = RunCli($"run --workspace \"{meshPath}\" --operation refresh-docs --verbose");
             Assert.Equal(0, verboseRun.ExitCode);
             Assert.Contains("Operation: refresh-docs", verboseRun.Output);
+            Assert.Contains("[1/1]  echo", verboseRun.Output);
             Assert.Contains("hello", verboseRun.Output);
             Assert.DoesNotContain("      hello", verboseRun.Output);
+            Assert.Contains("exit-code", verboseRun.Output);
+            Assert.Contains("elapsed", verboseRun.Output);
+            Assert.DoesNotContain("/c echo hello", verboseRun.Output);
             Assert.Contains("1 step completed.", verboseRun.Output);
 
             Assert.True(File.Exists(Path.Combine(meshPath, "instances", "Workspace.xml")));
@@ -466,6 +470,58 @@ public sealed class MetaMeshCliTests
     }
 
     [Fact]
+    public async Task Run_StreamsOutputBeforeStepExitAndReportsTheFailureOnce()
+    {
+        var root = Directory.CreateTempSubdirectory("metamesh-live-").FullName;
+        var meshPath = Path.Combine(root, "Live.MetaMesh");
+        try
+        {
+            Assert.Equal(0, RunCli($"create --xml \"{meshPath}\" --name Live --root .").ExitCode);
+            Assert.Equal(0, RunCli($"add-operation --workspace \"{meshPath}\" --name check").ExitCode);
+            // Block on stdin until the host receives the first line. Buffering until exit deadlocks this exchange.
+            const string child = "/d /c echo child-ready& set /p gate=& echo child-error 1>&2 & exit /b 9";
+            Assert.Equal(0, RunCli($"add-step --workspace \"{meshPath}\" --operation check --name probe --executable cmd.exe --arguments \"{child}\"").ExitCode);
+
+            var start = CreateCliStartInfo($"run --workspace \"{meshPath}\" --operation check");
+            using var process = Process.Start(start)!;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try
+            {
+                var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+                var lines = new List<string>();
+                while (await process.StandardOutput.ReadLineAsync(timeout.Token) is { } line)
+                {
+                    lines.Add(line);
+                    if (line.Trim() == "child-ready")
+                        break;
+                }
+                Assert.Contains(lines, line => line.Contains("probe"));
+                Assert.Equal("child-ready", lines.Last().Trim());
+                Assert.False(process.HasExited);
+                process.StandardInput.WriteLine("continue");
+                process.StandardInput.Close();
+
+                var remaining = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                Assert.Equal(4, process.ExitCode);
+                var output = remaining + await errors;
+                Assert.Contains("Failed step: probe", output);
+                Assert.Single(output.Split('\n'), line => line.Trim() == "child-error");
+                Assert.DoesNotContain("child-ready", output);
+            }
+            finally
+            {
+                TryKillProcessTree(process);
+                await process.WaitForExitAsync();
+            }
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(root);
+        }
+    }
+
+    [Fact]
     public void Run_TreatsModeledExpectedExitCodeAsSuccess()
     {
         var root = Path.Combine(Path.GetTempPath(), "metamesh-cli-expected-exit", Guid.NewGuid().ToString("N"));
@@ -675,24 +731,27 @@ public sealed class MetaMeshCliTests
         }
     }
 
-    private static (int ExitCode, string Output) RunCli(
-        string arguments,
-        string? workingDirectory = null,
-        string? standardInput = null)
+    private static ProcessStartInfo CreateCliStartInfo(string arguments, string? workingDirectory = null)
     {
-        var repoRoot = FindRepositoryRoot();
-        var startInfo = new ProcessStartInfo
+        return new ProcessStartInfo
         {
             FileName = CliTestHost.DotNetHost,
             Arguments = CliTestHost.BuildArguments("meta-mesh", arguments),
-            WorkingDirectory = workingDirectory ?? repoRoot,
+            WorkingDirectory = workingDirectory ?? FindRepositoryRoot(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+    }
 
+    private static (int ExitCode, string Output) RunCli(
+        string arguments,
+        string? workingDirectory = null,
+        string? standardInput = null)
+    {
+        var startInfo = CreateCliStartInfo(arguments, workingDirectory);
         using var process = Process.Start(startInfo)
                             ?? throw new InvalidOperationException("Could not start meta-mesh CLI process.");
         if (standardInput is not null)

@@ -84,7 +84,8 @@ public sealed record MetaMeshRunStepStart(
     int Total,
     string Name,
     string Command,
-    string WorkingDirectory);
+    string WorkingDirectory,
+    string? Description = null);
 
 public interface IMetaMeshRunObserver
 {

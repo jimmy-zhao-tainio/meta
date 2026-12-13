@@ -14,6 +14,7 @@ public sealed class MetaCliProgressMeter : IDisposable
     private readonly Stopwatch stopwatch = Stopwatch.StartNew();
     private readonly MetaCliProgressLiveLine liveLine;
     private readonly string label;
+    private readonly bool unicode = Console.OutputEncoding.CodePage == 65001;
     private int completed;
     private int total;
     private string? detail;
@@ -135,7 +136,10 @@ public sealed class MetaCliProgressMeter : IDisposable
                 total,
                 detail,
                 spinnerFrame,
-                RailWidth);
+                RailWidth,
+                unicode,
+                stopwatch.Elapsed,
+                MetaCliProgressLiveLine.GetConsoleWidth());
         }
     }
 
@@ -161,21 +165,31 @@ internal static class MetaCliProgressFormatter
         int total,
         string? detail,
         char spinnerFrame,
-        int railWidth)
+        int railWidth,
+        bool unicode = false,
+        TimeSpan? elapsed = null,
+        int available = int.MaxValue)
     {
-        var segments = new List<string>
+        var clock = elapsed.HasValue ? "  " + FormatElapsed(elapsed.Value) : "";
+        var extra = string.IsNullOrWhiteSpace(detail) ? "" : "  " + detail.Trim();
+        if (total <= 0)
         {
-            total > 0
-                ? $"{label} {BuildRunningRail(completed, total, spinnerFrame, railWidth)} {FormatCounts(completed, total)}"
-                : $"{label} [{spinnerFrame}{new string('-', Math.Max(1, railWidth) - 1)}] --/--"
-        };
-
-        if (!string.IsNullOrWhiteSpace(detail))
-        {
-            segments.Add(detail.Trim());
+            var activity = unicode
+                ? $"{label}  {spinnerFrame}"
+                : $"{label} [{spinnerFrame}{new string('-', Math.Max(1, railWidth) - 1)}] --/--";
+            return activity + extra + clock;
         }
 
-        return string.Join("  ", segments);
+        var counts = FormatCounts(completed, total);
+        var compact = $"{label}  {counts}";
+        // Drop the rail first on narrow terminals. Always leave room for the actual counts.
+        if (compact.Length > available)
+            return $"{counts}  {label}";
+        var width = Math.Min(railWidth, available - compact.Length - extra.Length - clock.Length - 2);
+        if (width < 6)
+            return compact + extra + clock;
+        var rail = BuildRunningRail(completed, total, spinnerFrame, width, unicode);
+        return $"{label} {rail} {counts}{extra}{clock}";
     }
 
     public static string BuildOutcome(
@@ -212,11 +226,17 @@ internal static class MetaCliProgressFormatter
         int completed,
         int total,
         char spinnerFrame,
-        int width)
+        int width,
+        bool unicode)
     {
         var safeTotal = Math.Max(1, total);
         var safeWidth = Math.Min(Math.Max(1, width), safeTotal);
         var safeCompleted = Math.Clamp(completed, 0, safeTotal);
+        if (unicode)
+        {
+            var filled = (int)((long)safeCompleted * safeWidth / safeTotal);
+            return new string('━', filled) + new string('─', safeWidth - filled);
+        }
         if (safeCompleted >= safeTotal)
         {
             return $"[{new string('=', safeWidth)}]";
@@ -264,6 +284,7 @@ internal sealed class MetaCliProgressLiveLine : IDisposable
     private readonly bool previousCursorVisible;
     private readonly bool cursorVisibilityChanged;
     private int renderedLength;
+    private string? lastLine;
     private bool rendered;
     private bool disposed;
 
@@ -305,7 +326,7 @@ internal sealed class MetaCliProgressLiveLine : IDisposable
             if (state.Rendered)
             {
                 Console.Error.Write('\r');
-                Console.Error.Write(new string(' ', state.RenderedLength));
+                Console.Error.Write(new string(' ', Math.Min(GetConsoleWidth(), state.RenderedLength)));
                 Console.Error.Write('\r');
             }
 
@@ -326,7 +347,7 @@ internal sealed class MetaCliProgressLiveLine : IDisposable
 
             try
             {
-                cancellation.Token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(16));
+                cancellation.Token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(100));
             }
             catch (ObjectDisposedException)
             {
@@ -345,26 +366,28 @@ internal sealed class MetaCliProgressLiveLine : IDisposable
                 return;
             }
 
-            var frameIndex = (int)(stopwatch.ElapsedTicks / Math.Max(1, Stopwatch.Frequency / 30L)) % SpinnerFrames.Length;
+            var frameIndex = (int)(stopwatch.ElapsedMilliseconds / 100 % SpinnerFrames.Length);
             line = readoutFactory(SpinnerFrames[frameIndex]).Trim();
         }
 
         var width = GetConsoleWidth();
         if (line.Length > width)
-        {
-            line = line[..Math.Max(0, width - 1)];
-        }
+            line = line[..width];
+        if (line == lastLine)
+            return;
 
         lock (ConsoleSync)
         {
             Console.Error.Write('\r');
             Console.Error.Write(line);
-            if (renderedLength > line.Length)
+            var previousLength = Math.Min(width, renderedLength);
+            if (previousLength > line.Length)
             {
-                Console.Error.Write(new string(' ', renderedLength - line.Length));
+                Console.Error.Write(new string(' ', previousLength - line.Length));
             }
 
             renderedLength = line.Length;
+            lastLine = line;
             rendered = true;
         }
     }
@@ -416,11 +439,11 @@ internal sealed class MetaCliProgressLiveLine : IDisposable
         return new StopState(true, rendered, renderedLength);
     }
 
-    private static int GetConsoleWidth()
+    internal static int GetConsoleWidth()
     {
         try
         {
-            return Math.Max(20, Console.WindowWidth - 1);
+            return Math.Max(1, Console.WindowWidth - 1);
         }
         catch (IOException)
         {
