@@ -728,8 +728,10 @@ public sealed class MetaWeaveScriptExecutionTests
         Assert.Contains(result.Issues, issue => issue.Code == "TargetInstantiationFailed");
     }
 
-    [Fact]
-    public void CoreOperationRejectsMissingRequiredMembersAtTheTransformationThatProducedThem()
+    [Theory]
+    [InlineData("SELECT s.Id AS Id FROM Source AS s;")]
+    [InlineData("SELECT 's1' AS Id FROM Source AS s;")]
+    public void CoreOperationRejectsMissingRequiredMembersAtTheTransformationThatProducedThem(string sql)
     {
         var targetModel = new GenericModel { Name = "TargetModel" };
         var target = new GenericEntity { Name = "Target" };
@@ -743,13 +745,17 @@ public sealed class MetaWeaveScriptExecutionTests
             [new TransformationSource(
                 "targets",
                 "Target",
-                "SELECT s.Id AS Id FROM Source AS s;")]),
+                sql)]),
             source,
             targetWorkspace);
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.OutputWorkspace);
-        Assert.Contains(result.Issues, issue => issue.Code == "instance.required.missing");
+        var issue = Assert.Single(result.Issues);
+        Assert.Equal("instance.required.missing", issue.Code);
+        Assert.Equal("targets", issue.TransformationName);
+        Assert.Equal("instance/Target/s1/Name", issue.SyntaxId);
+        Assert.Empty(targetWorkspace.Instance.RecordsByEntity);
     }
 
     [Fact]
@@ -817,6 +823,29 @@ public sealed class MetaWeaveScriptExecutionTests
             .Instance.RecordsByEntity["Node"];
         Assert.Equal("root", nodes.Single(item => item.Id == "child").RelationshipIds["ParentId"]);
         Assert.False(nodes.Single(item => item.Id == "root").RelationshipIds.ContainsKey("ParentId"));
+    }
+
+    [Fact]
+    public void MissingSelfReferenceRejectsTheWholePopulationAtTheFailedLink()
+    {
+        var source = CreateSourceWorkspace();
+        var model = new GenericModel { Name = "TargetModel" };
+        var node = new GenericEntity { Name = "Node" };
+        node.Relationships.Add(new GenericRelationship { Entity = "Node", Role = "Parent", IsNullable = true });
+        model.Entities.Add(node);
+        var target = EmptyWorkspace(model);
+        var direction = Direction(source, target, [new TransformationSource("nodes", "Node",
+            "SELECT v.Id AS Id, v.ParentId AS ParentId FROM (VALUES ('child', 'root'), ('root', 'absent')) AS v(Id, ParentId);")]);
+
+        var result = new MetaWeaveScriptExecutionService().ExecuteDirection(direction, source, target);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputWorkspace);
+        Assert.Empty(target.Instance.RecordsByEntity);
+        var issue = Assert.Single(result.Issues);
+        Assert.Equal("TargetInstantiationFailed", issue.Code);
+        Assert.Equal("nodes", issue.TransformationName);
+        Assert.Equal("Operation 2 (SetRelationship) failed. Record 'Node:absent' does not exist.", issue.Message);
     }
 
     private static MetaWeaveScriptQueryOutput Execute(string sql)

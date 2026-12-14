@@ -272,14 +272,12 @@ public sealed class MetaWeaveScriptExecutionService
                     currentTarget.Model);
                 if (instantiation.InsertOperations.Count > 0)
                 {
-                    currentTarget = InMemoryOperations.Execute(
-                        currentTarget,
-                        instantiation.InsertOperations).Workspace;
+                    currentTarget = InsertRecords(currentTarget, instantiation.InsertOperations);
                 }
 
                 if (instantiation.SelfRelationshipOperations.Count > 0)
                 {
-                    currentTarget = InMemoryOperations.Execute(
+                    currentTarget = InMemoryOperations.ExecuteBatch(
                         currentTarget,
                         instantiation.SelfRelationshipOperations).Workspace;
                 }
@@ -1030,6 +1028,21 @@ public sealed class MetaWeaveScriptExecutionService
         return new TargetInstantiationPlan(
             operations,
             selfRelationshipOperations);
+    }
+
+    private static InMemoryWorkspace InsertRecords(InMemoryWorkspace target, IReadOnlyList<Operation> inserts)
+    {
+        try
+        {
+            return InMemoryOperations.ExecuteBatch(target, inserts).Workspace;
+        }
+        catch (MetaOperationException)
+        {
+            // A later duplicate can mask an earlier missing required field. Replay only failed
+            // inserts on a fresh clone to report the original first failing record and its issues.
+            InMemoryOperations.Execute(target, inserts);
+            throw;
+        }
     }
 
     private static void AddOperationIssues(
