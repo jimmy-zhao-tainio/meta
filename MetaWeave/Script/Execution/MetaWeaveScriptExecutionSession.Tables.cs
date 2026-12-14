@@ -10,7 +10,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
         int visibleCommonTableExpressionOrdinal,
         RuntimeFrame? outerFrame)
     {
-        var result = new RuntimeTableResult([], [new RuntimeLocalRow()]);
+        var result = new RuntimeTableResult([], [new RuntimeLocalRow()], IsInvariant: true);
         foreach (var item in navigator.OrderedItems<FromClauseTableReferencesItem>(fromClause.Id, static row => row.Ordinal))
         {
             var next = ExecuteTableReference(
@@ -185,7 +185,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 ExecuteCommonTableExpression(definition),
                 exposedName,
                 $"Common table expression '{definition.Name}'",
-                definition.Id);
+                definition.Id, isInvariant: true);
         }
 
         if (parts.Count == 1 &&
@@ -196,14 +196,14 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 relationRowset,
                 exposedName,
                 $"Named relation '{entityName}'",
-                named.Id);
+                named.Id, isInvariant: true);
         }
 
         return ExposeRowset(
             sourceTables.Resolve(parts, entityName, named.Id),
             exposedName,
             $"Source workspace entity '{string.Join(".", parts)}'",
-            named.Id);
+            named.Id, isInvariant: true);
     }
 
     private RuntimeTableResult ExecuteQueryDerivedTable(
@@ -599,7 +599,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             }
         }
 
-        result = new RuntimeTableResult(sources, rows);
+        result = new RuntimeTableResult(sources, rows, first.IsInvariant && second.IsInvariant);
         return true;
     }
 
@@ -637,20 +637,22 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             rows.AddRange(right.Rows.Select(leftRow.Combine));
         }
 
-        return new RuntimeTableResult(sources, rows);
+        return new RuntimeTableResult(sources, rows, left.IsInvariant && right.IsInvariant);
     }
 
     private RuntimeTableResult ExposeRowset(
         RuntimeRowset rowset,
         string exposedName,
         string description,
-        string? syntaxId)
+        string? syntaxId,
+        bool isInvariant = false)
     {
         RequireNamedUniqueColumns(rowset, description, syntaxId);
-        var shape = new RuntimeSourceShape(exposedName, rowset.Columns);
+        var shape = new RuntimeSourceShape(exposedName, rowset.Columns, isInvariant ? rowset : null);
         return new RuntimeTableResult(
             [shape],
-            rowset.Rows.Select(row => RuntimeLocalRow.From(shape, row)).ToArray());
+            rowset.Rows.Select(row => RuntimeLocalRow.From(shape, row)).ToArray(),
+            isInvariant);
     }
 
     private RuntimeRowset ApplyDerivedColumnAliases(

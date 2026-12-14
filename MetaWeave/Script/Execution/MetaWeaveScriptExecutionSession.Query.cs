@@ -192,7 +192,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
         {
             var frame = group.Count > 0
                 ? group[0]
-                : new RuntimeFrame(new RuntimeLocalRow(), outerFrame);
+                : new RuntimeFrame(new RuntimeLocalRow(), outerFrame, emptyGroup: true);
             var context = new RuntimeEvaluationContext(
                 frame,
                 visibleCommonTableExpressionOrdinal,

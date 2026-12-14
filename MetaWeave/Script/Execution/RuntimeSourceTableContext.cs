@@ -7,8 +7,6 @@ internal sealed class RuntimeSourceTableContext
     private readonly IReadOnlyDictionary<string, InMemoryWorkspace> sourceWorkspaces;
     private readonly Dictionary<string, Dictionary<string, RuntimeRowset>> rowsetsBySource =
         new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, HashSet<MetaWeaveScriptValue>> valueIndexes =
-        new(StringComparer.OrdinalIgnoreCase);
 
     public RuntimeSourceTableContext(
         IReadOnlyDictionary<string, InMemoryWorkspace> sourceWorkspaces)
@@ -63,60 +61,6 @@ internal sealed class RuntimeSourceTableContext
         var rowset = new RuntimeRowset(columns, rows);
         rowsetsByEntity.Add(entityName, rowset);
         return rowset;
-    }
-
-    public bool ContainsValue(
-        IReadOnlyList<string> parts,
-        string entityName,
-        string columnName,
-        MetaWeaveScriptValue value,
-        string syntaxId)
-    {
-        if (value.IsNull)
-        {
-            return false;
-        }
-
-        var sourceName = ResolveSourceName(parts, entityName, syntaxId);
-        var rowset = Resolve(parts, entityName, syntaxId);
-        var columnOrdinal = -1;
-        for (var ordinal = 0; ordinal < rowset.Columns.Count; ordinal++)
-        {
-            if (string.Equals(
-                    rowset.Columns[ordinal].Name,
-                    columnName,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                columnOrdinal = ordinal;
-                break;
-            }
-        }
-
-        if (columnOrdinal < 0)
-        {
-            throw Fault(
-                "ColumnReferenceNotFound",
-                $"Source entity '{string.Join(".", parts)}' does not expose member '{columnName}'.",
-                syntaxId);
-        }
-
-        var indexName = sourceName + "\0" + entityName + "\0" + columnName;
-        if (!valueIndexes.TryGetValue(indexName, out var index))
-        {
-            index = new HashSet<MetaWeaveScriptValue>(MetaWeaveScriptValueEqualityComparer.Instance);
-            foreach (var row in rowset.Rows)
-            {
-                var candidate = row.Values[columnOrdinal];
-                if (!candidate.IsNull)
-                {
-                    index.Add(candidate);
-                }
-            }
-
-            valueIndexes.Add(indexName, index);
-        }
-
-        return index.Contains(value);
     }
 
     private string ResolveSourceName(

@@ -31,7 +31,8 @@ internal sealed record RuntimeRowset(
 
 internal sealed record RuntimeSourceShape(
     string Name,
-    IReadOnlyList<RuntimeColumn> Columns);
+    IReadOnlyList<RuntimeColumn> Columns,
+    RuntimeRowset? StableRows = null);
 
 internal sealed record RuntimeSourceRow(
     RuntimeSourceShape Shape,
@@ -44,7 +45,8 @@ internal sealed record RuntimeResolvedColumnReference(
 
 internal sealed record RuntimeTableResult(
     IReadOnlyList<RuntimeSourceShape> Sources,
-    IReadOnlyList<RuntimeLocalRow> Rows);
+    IReadOnlyList<RuntimeLocalRow> Rows,
+    bool IsInvariant = false);
 
 internal sealed class RuntimeLocalRow
 {
@@ -87,15 +89,20 @@ internal sealed class RuntimeLocalRow
 
 internal sealed class RuntimeFrame
 {
-    public RuntimeFrame(RuntimeLocalRow local, RuntimeFrame? parent = null)
+    public RuntimeFrame(RuntimeLocalRow local, RuntimeFrame? parent = null, bool emptyGroup = false)
     {
         Local = local;
         Parent = parent;
+        HasEmptyGroup = emptyGroup || parent is { HasEmptyGroup: true };
     }
 
     public RuntimeLocalRow Local { get; }
 
     public RuntimeFrame? Parent { get; }
+
+    // An empty aggregate has no input row. Correlated reads in its projection
+    // must keep their original evaluation order, even in nested subqueries.
+    public bool HasEmptyGroup { get; }
 }
 
 internal enum RuntimeTruth

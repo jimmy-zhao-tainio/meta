@@ -60,14 +60,15 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             queryExpression.Id);
     }
 
-    private void PrepareQuerySpecification(
+    private int? PrepareQuerySpecification(
         QuerySpecification querySpecification,
         int visibleCommonTableExpressionOrdinal,
-        RuntimeFrame? outerFrame)
+        RuntimeFrame? outerFrame,
+        string? existsId = null)
     {
         var fromLink = navigator.TryOwnerLink<QuerySpecificationFromClauseLink>(querySpecification.Id);
         var tableResult = fromLink is null
-            ? new RuntimeTableResult([], [new RuntimeLocalRow()])
+            ? new RuntimeTableResult([], [new RuntimeLocalRow()], IsInvariant: true)
             : ExecuteFromClause(
                 fromLink.FromClause,
                 visibleCommonTableExpressionOrdinal,
@@ -75,12 +76,15 @@ internal sealed partial class MetaWeaveScriptExecutionSession
         var frame = new RuntimeFrame(CreateNullLocalRow(tableResult.Sources), outerFrame);
 
         var whereLink = navigator.TryOwnerLink<QuerySpecificationWhereClauseLink>(querySpecification.Id);
+        BooleanExpression? predicate = null;
+        int? predicateDepth = 0;
         if (whereLink is not null)
         {
-            PrepareBooleanExpression(
-                navigator.RequireOwnerLink<WhereClauseSearchConditionLink>(
-                    whereLink.WhereClause.Id,
-                    "WhereClause.SearchCondition").BooleanExpression,
+            predicate = navigator.RequireOwnerLink<WhereClauseSearchConditionLink>(
+                whereLink.WhereClause.Id,
+                "WhereClause.SearchCondition").BooleanExpression;
+            predicateDepth = PrepareBooleanExpression(
+                predicate,
                 frame,
                 visibleCommonTableExpressionOrdinal,
                 allowAggregate: false,
@@ -102,7 +106,9 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             }
         }
 
-        foreach (var item in navigator.OrderedItems<QuerySpecificationSelectElementsItem>(querySpecification.Id, static row => row.Ordinal))
+        var selectItems = navigator.OrderedItems<QuerySpecificationSelectElementsItem>(querySpecification.Id, static row => row.Ordinal);
+        var simpleProjection = existsId is not null && selectItems.Count > 0;
+        foreach (var item in selectItems)
         {
             var projection = CreateProjection(item.SelectElement);
             PrepareScalarExpression(
@@ -113,7 +119,21 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 withinAggregate: false,
                 wildcardAllowed: false,
                 allowWindow: true);
+            simpleProjection = simpleProjection && IsSimpleProjection(projection.Expression);
         }
+
+        // A grouped or aggregate projection can produce a row on empty input.
+        // Leave those and any potentially failing expressions to the full evaluator.
+        if (existsId is null || !simpleProjection || groupByLink is not null ||
+            !tableResult.IsInvariant || recursiveCteIterationRowsets.Count != 0 ||
+            querySpecification.UniqueRowFilter?.Trim() is not (null or "" or "NotSpecified" or "Distinct") ||
+            predicateDepth is not { } depth)
+        {
+            return null;
+        }
+
+        existsPlans[existsId] = PrepareExists(tableResult.Rows, predicate, depth == 0);
+        return Math.Max(0, depth - 1);
     }
 
     private void PrepareScalarExpression(
@@ -431,7 +451,9 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             primary.Id);
     }
 
-    private void PrepareBooleanExpression(
+    // A depth is returned only when evaluation cannot fault. Zero means local to
+    // this query, positive depths include references to enclosing query frames.
+    private int? PrepareBooleanExpression(
         BooleanExpression expression,
         RuntimeFrame frame,
         int visibleCommonTableExpressionOrdinal,
@@ -440,7 +462,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
     {
         if (navigator.TrySubtype<BooleanBinaryExpression>(expression.Id) is { } binary)
         {
-            PrepareBooleanExpression(
+            var leftDepth = PrepareBooleanExpression(
                 navigator.RequireOwnerLink<BooleanBinaryExpressionFirstExpressionLink>(
                     binary.Id,
                     "BooleanBinaryExpression.FirstExpression").BooleanExpression,
@@ -448,7 +470,7 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 visibleCommonTableExpressionOrdinal,
                 allowAggregate,
                 withinAggregate);
-            PrepareBooleanExpression(
+            var rightDepth = PrepareBooleanExpression(
                 navigator.RequireOwnerLink<BooleanBinaryExpressionSecondExpressionLink>(
                     binary.Id,
                     "BooleanBinaryExpression.SecondExpression").BooleanExpression,
@@ -456,35 +478,31 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 visibleCommonTableExpressionOrdinal,
                 allowAggregate,
                 withinAggregate);
-            return;
+            if (rightDepth is null || binary.BinaryExpressionType is not ("And" or "Or"))
+            {
+                return null;
+            }
+
+            shortCircuitOperators.Add(binary.Id);
+            return leftDepth.HasValue ? Math.Max(leftDepth.Value, rightDepth.Value) : null;
         }
 
         if (navigator.TrySubtype<BooleanComparisonExpression>(expression.Id) is { } comparison)
         {
-            PrepareScalarExpression(
-                navigator.RequireOwnerLink<BooleanComparisonExpressionFirstExpressionLink>(
-                    comparison.Id,
-                    "BooleanComparisonExpression.FirstExpression").ScalarExpression,
-                frame,
-                visibleCommonTableExpressionOrdinal,
-                allowAggregate,
-                withinAggregate,
-                wildcardAllowed: false);
-            PrepareScalarExpression(
-                navigator.RequireOwnerLink<BooleanComparisonExpressionSecondExpressionLink>(
-                    comparison.Id,
-                    "BooleanComparisonExpression.SecondExpression").ScalarExpression,
-                frame,
-                visibleCommonTableExpressionOrdinal,
-                allowAggregate,
-                withinAggregate,
-                wildcardAllowed: false);
-            return;
+            var left = navigator.RequireOwnerLink<BooleanComparisonExpressionFirstExpressionLink>(
+                comparison.Id,
+                "BooleanComparisonExpression.FirstExpression").ScalarExpression;
+            PrepareScalarExpression(left, frame, visibleCommonTableExpressionOrdinal, allowAggregate, withinAggregate, wildcardAllowed: false);
+            var right = navigator.RequireOwnerLink<BooleanComparisonExpressionSecondExpressionLink>(
+                comparison.Id,
+                "BooleanComparisonExpression.SecondExpression").ScalarExpression;
+            PrepareScalarExpression(right, frame, visibleCommonTableExpressionOrdinal, allowAggregate, withinAggregate, wildcardAllowed: false);
+            return SafeComparisonDepth(comparison, left, right, frame);
         }
 
         if (navigator.TrySubtype<BooleanParenthesisExpression>(expression.Id) is { } parenthesis)
         {
-            PrepareBooleanExpression(
+            return PrepareBooleanExpression(
                 navigator.RequireOwnerLink<BooleanParenthesisExpressionExpressionLink>(
                     parenthesis.Id,
                     "BooleanParenthesisExpression.Expression").BooleanExpression,
@@ -492,12 +510,11 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 visibleCommonTableExpressionOrdinal,
                 allowAggregate,
                 withinAggregate);
-            return;
         }
 
         if (navigator.TrySubtype<BooleanNotExpression>(expression.Id) is { } not)
         {
-            PrepareBooleanExpression(
+            return PrepareBooleanExpression(
                 navigator.RequireOwnerLink<BooleanNotExpressionExpressionLink>(
                     not.Id,
                     "BooleanNotExpression.Expression").BooleanExpression,
@@ -505,19 +522,21 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 visibleCommonTableExpressionOrdinal,
                 allowAggregate,
                 withinAggregate);
-            return;
+        }
+
+        if (navigator.TrySubtype<BooleanIsNullExpression>(expression.Id) is { } isNull)
+        {
+            var operand = navigator.RequireOwnerLink<BooleanIsNullExpressionExpressionLink>(
+                isNull.Id,
+                "BooleanIsNullExpression.Expression").ScalarExpression;
+            PrepareScalarExpression(operand, frame, visibleCommonTableExpressionOrdinal, allowAggregate, withinAggregate, wildcardAllowed: false);
+            return TryGetResolvedColumn(operand)?.ScopeDepth;
         }
 
         ScalarExpression? first = null;
         ScalarExpression? second = null;
         IReadOnlyList<ScalarExpression> rest = [];
-        if (navigator.TrySubtype<BooleanIsNullExpression>(expression.Id) is { } isNull)
-        {
-            first = navigator.RequireOwnerLink<BooleanIsNullExpressionExpressionLink>(
-                isNull.Id,
-                "BooleanIsNullExpression.Expression").ScalarExpression;
-        }
-        else if (navigator.TrySubtype<InPredicate>(expression.Id) is { } inPredicate)
+        if (navigator.TrySubtype<InPredicate>(expression.Id) is { } inPredicate)
         {
             first = navigator.RequireOwnerLink<InPredicateExpressionLink>(
                 inPredicate.Id,
@@ -540,13 +559,16 @@ internal sealed partial class MetaWeaveScriptExecutionSession
             var subquery = navigator.RequireOwnerLink<ExistsPredicateSubqueryLink>(
                 exists.Id,
                 "ExistsPredicate.Subquery").ScalarSubquery;
-            PrepareQueryExpression(
-                navigator.RequireOwnerLink<ScalarSubqueryQueryExpressionLink>(
-                    subquery.Id,
-                    "ScalarSubquery.QueryExpression").QueryExpression,
-                visibleCommonTableExpressionOrdinal,
-                frame);
-            return;
+            var query = navigator.RequireOwnerLink<ScalarSubqueryQueryExpressionLink>(
+                subquery.Id,
+                "ScalarSubquery.QueryExpression").QueryExpression;
+            if (navigator.TrySubtype<QuerySpecification>(query.Id) is { } specification)
+            {
+                return PrepareQuerySpecification(specification, visibleCommonTableExpressionOrdinal, frame, exists.Id);
+            }
+
+            PrepareQueryExpression(query, visibleCommonTableExpressionOrdinal, frame);
+            return null;
         }
         else
         {
@@ -566,6 +588,8 @@ internal sealed partial class MetaWeaveScriptExecutionSession
                 withinAggregate,
                 wildcardAllowed: false);
         }
+
+        return null;
     }
 
     private void ValidatePreparedFunctionShape(

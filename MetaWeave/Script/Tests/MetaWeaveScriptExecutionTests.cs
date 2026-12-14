@@ -255,6 +255,70 @@ public sealed class MetaWeaveScriptExecutionTests
     }
 
     [Fact]
+    public void ExistsUsesPreparedScopesAndKeepsNullKeysOutOfCompositeMatches()
+    {
+        var local = Execute("SELECT 1 AS Found WHERE EXISTS (SELECT r.Id AS Id FROM source.Related AS r WHERE r.Id = Id);");
+        Assert.Equal(["1"], RenderRows(local));
+
+        var result = Execute(
+            """
+            WITH pairs AS (
+                SELECT 'r2' AS RoleId, 'Beta' AS Name, 'r1' AS RequiredId
+                UNION ALL SELECT 'r2' AS RoleId, 'Beta' AS Name, 'r1' AS RequiredId
+                UNION ALL SELECT 'r1' AS RoleId, 'Beta' AS Name, 'r1' AS RequiredId
+                UNION ALL SELECT NULL AS RoleId, '' AS Name, 'r1' AS RequiredId
+            )
+            SELECT s.Id AS Id FROM Source AS s
+            WHERE EXISTS (
+                SELECT r.Id AS Id FROM source.Related AS r
+                WHERE EXISTS (
+                    SELECT p.Name AS Name FROM pairs AS p
+                    WHERE (s.RoleId = p.RoleId AND p.Name = s.Name) AND p.RequiredId = r.Id
+                )
+            );
+            """);
+        Assert.Equal(["s1"], RenderRows(result));
+
+        var grouped = Execute(
+            "SELECT s.Id AS Id FROM Source AS s WHERE EXISTS (SELECT r.Id AS Id FROM source.Related AS r WHERE r.Id = s.Id GROUP BY r.Id);");
+        Assert.Empty(grouped.Rows);
+    }
+
+    [Fact]
+    public void EmptyAggregateDoesNotReadAnOuterKeyForAnEmptyExistsInput()
+    {
+        var result = Execute(
+            """
+            WITH empty_roles AS (SELECT r.Id AS Id FROM Related AS r WHERE 1 = 0)
+            SELECT COUNT(*) AS N,
+                   IIF(EXISTS (SELECT e.Id AS Id FROM empty_roles AS e WHERE e.Id = s.RoleId), 1, 0) AS HasMatch
+            FROM Source AS s WHERE 1 = 0;
+            """);
+        Assert.Equal(["0|0"], RenderRows(result));
+    }
+
+    [Fact]
+    public void ExistsOnNamedRelationsPreservesCorrelationAndResidualConditions()
+    {
+        var source = CreateSourceWorkspace();
+        var target = EmptyWorkspace(new GenericModel { Name = "TargetModel", Entities = { new GenericEntity { Name = "Target" } } });
+        var result = new MetaWeaveScriptExecutionService().ExecuteDirection(
+            Direction(source, target,
+                [new TransformationSource("targets", "Target",
+                    """
+                    SELECT s.Id AS Id FROM Source AS s
+                    WHERE EXISTS (SELECT 1 AS Found FROM roles AS r WHERE r.Name <> '')
+                      AND EXISTS (SELECT r.Id AS Id FROM roles AS r
+                                  WHERE s.RoleId = r.Id AND r.Name = s.Name AND r.Id <> 'r2');
+                    """)],
+                relations: [new RelationSource("roles", "SELECT r.Id AS Id, r.Name AS Name FROM Related AS r;")]),
+            source, target);
+
+        Assert.True(result.IsSuccess, RenderIssues(result.Issues));
+        Assert.Equal(["s2"], result.OutputWorkspace!.Instance.RecordsByEntity["Target"].Select(row => row.Id));
+    }
+
+    [Fact]
     public void ExecutesAllRetainedComparisonAndNullTruthForms()
     {
         var result = Execute(
@@ -266,13 +330,16 @@ public sealed class MetaWeaveScriptExecutionTests
                     'yes',
                     'no') AS Comparisons,
                 IIF(NULL = 'x', 'bad', 'unknown-takes-else') AS UnknownBranch,
+                IIF(NOT (NULL = 1 AND 1 = 0), 'true', 'bad') AS UnknownAndFalse,
+                IIF(NULL = 1 OR 1 = 1, 'true', 'bad') AS UnknownOrTrue,
+                IIF(NOT (NULL = 1 OR 1 = 0), 'bad', 'unknown') AS UnknownOrFalse,
                 COALESCE(NULL, NULLIF('x', 'x'), 'fallback') AS Coalesced,
                 LTRIM('  left') AS LeftTrimmed,
                 RTRIM('right  ') AS RightTrimmed;
             """);
 
         Assert.Equal(
-            ["yes|unknown-takes-else|fallback|left|right"],
+            ["yes|unknown-takes-else|true|true|unknown|fallback|left|right"],
             RenderRows(result));
     }
 
@@ -668,6 +735,21 @@ public sealed class MetaWeaveScriptExecutionTests
     }
 
     [Theory]
+    [InlineData("SELECT 1 AS Id WHERE 1 = 1 OR 1 = 'x';", "ValueKindMismatch")]
+    [InlineData(
+        "SELECT COUNT(*) AS N, IIF(1=1 OR EXISTS(SELECT 1 AS Id WHERE s.Id='x'),1,0) AS A FROM Source AS s WHERE 1=0;",
+        "ResolvedColumnShapeChanged")]
+    [InlineData("SELECT 1 AS Id WHERE 1 = 0 AND (SELECT r.Name AS Name FROM Related AS r) = 'x';", "ScalarSubqueryCardinalityInvalid")]
+    [InlineData("SELECT 1 AS Id WHERE 1 = 1 OR EXISTS (SELECT r.Bad AS Id FROM Related AS r);", "ColumnReferenceNotFound")]
+    [InlineData(
+        "WITH k AS (SELECT 1 AS Id) SELECT k.Id AS Id FROM k WHERE EXISTS (SELECT r.Id AS Id FROM source.Related AS r WHERE r.Id = k.Id);",
+        "ValueKindMismatch")]
+    [InlineData(
+        "WITH mixed AS (SELECT 'r2' AS Id UNION ALL SELECT 1 AS Id) SELECT s.Id AS Id FROM Source AS s WHERE EXISTS (SELECT r.Id AS Id FROM mixed AS r WHERE r.Id = s.RoleId);",
+        "ValueKindMismatch")]
+    [InlineData(
+        "SELECT s.Id AS Id FROM Source AS s WHERE EXISTS (SELECT (SELECT r.Name AS Name FROM Related AS r) AS Name FROM source.Related AS x WHERE x.Id = s.RoleId);",
+        "ScalarSubqueryCardinalityInvalid")]
     [InlineData(
         "SELECT (SELECT r.Name AS Name FROM Related AS r) AS Name;",
         "ScalarSubqueryCardinalityInvalid")]
