@@ -8,11 +8,11 @@ public sealed class WorkspacePublicationException : IOException
         Exception publicationFailure,
         Exception rollbackFailure)
         : base(
-            $"C# workspace publication failed for '{workspacePath}'. " +
+            $"Workspace publication failed for '{workspacePath}'. " +
             $"Rollback also failed: {rollbackFailure.Message}. " +
-            $"The recovery backup was preserved at '{recoveryPath}'.",
+            $"Recovery files were preserved at '{recoveryPath}'.",
             new AggregateException(
-                "C# workspace publication and rollback failed.",
+                "Workspace publication and rollback failed.",
                 publicationFailure,
                 rollbackFailure))
     {

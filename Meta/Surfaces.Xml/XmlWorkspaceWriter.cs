@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Xml.Linq;
 using Meta.Operations.Domain;
 using Meta.Operations;
@@ -10,8 +9,6 @@ namespace Meta.Surfaces.Xml;
 
 public static class XmlWorkspaceWriter
 {
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     public static async Task WriteNewAsync(
         InMemoryWorkspace workspace,
         string workspaceRootPath,
@@ -156,42 +153,21 @@ public static class XmlWorkspaceWriter
         WorkspacePathResolver.EnsurePathUnderWorkspaceRoot(modelPath, workspaceRoot, "ModelFilePath");
         WorkspacePathResolver.EnsurePathUnderWorkspaceRoot(instanceDirectoryPath, workspaceRoot, "InstanceDirPath");
 
-        var workspaceConfigBackupPath = workspaceConfigPath + ".__backup." + Guid.NewGuid().ToString("N");
-        var hadExistingWorkspaceConfig = File.Exists(workspaceConfigPath);
         var candidateLayout = new XmlWorkspaceLayout();
-
-        BackupIfPresent(workspaceConfigPath, workspaceConfigBackupPath);
-        try
-        {
-            WriteText(
-                WorkspaceMetaFile.Serialize(normalizedConfig, "xml", "."),
-                workspaceConfigPath);
-            WorkspaceStagingWriter.SaveByStagingConfiguredPaths(
-                workspaceRoot,
-                modelPath,
-                instanceDirectoryPath,
-                writeModel: path => WriteDocument(
-                    ModelXmlCodec.BuildDocument(workspace.Model),
-                    path,
-                    indented: true),
-                writeInstances: path => WriteInstanceShards(
-                    workspace,
-                    path,
-                    sourceLayout,
-                    candidateLayout));
-        }
-        catch
-        {
-            RestoreBackup(
-                workspaceConfigPath,
-                workspaceConfigBackupPath,
-                hadExistingWorkspaceConfig);
-            throw;
-        }
-        finally
-        {
-            DeleteFileIfPresent(workspaceConfigBackupPath);
-        }
+        WorkspaceStagingWriter.SaveByStagingConfiguredPaths(
+            workspaceRoot,
+            modelPath,
+            instanceDirectoryPath,
+            WorkspaceMetaFile.Serialize(normalizedConfig, "xml", "."),
+            writeModel: path => WriteDocument(
+                ModelXmlCodec.BuildDocument(workspace.Model),
+                path,
+                indented: true),
+            writeInstances: path => WriteInstanceShards(
+                workspace,
+                path,
+                sourceLayout,
+                candidateLayout));
 
         return new XmlWorkspaceWriteResult(
             workspaceRoot,
@@ -451,104 +427,8 @@ public static class XmlWorkspaceWriter
 
     private static void WriteDocument(XDocument document, string path, bool indented)
     {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
-        File.WriteAllText(tempPath, Serialize(document, indented), Utf8NoBom);
-        try
-        {
-            if (File.Exists(path))
-            {
-                var backupPath = path + ".bak";
-                try
-                {
-                    File.Replace(tempPath, path, backupPath, ignoreMetadataErrors: true);
-                    DeleteFileIfPresent(backupPath);
-                }
-                catch (PlatformNotSupportedException)
-                {
-                    File.Delete(path);
-                    File.Move(tempPath, path);
-                }
-            }
-            else
-            {
-                File.Move(tempPath, path);
-            }
-        }
-        finally
-        {
-            DeleteFileIfPresent(tempPath);
-        }
-    }
-
-    private static void WriteText(string contents, string path)
-    {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
-        File.WriteAllText(tempPath, contents, Utf8NoBom);
-        try
-        {
-            if (File.Exists(path))
-            {
-                var backupPath = path + ".bak";
-                try
-                {
-                    File.Replace(tempPath, path, backupPath, ignoreMetadataErrors: true);
-                    DeleteFileIfPresent(backupPath);
-                }
-                catch (PlatformNotSupportedException)
-                {
-                    File.Delete(path);
-                    File.Move(tempPath, path);
-                }
-            }
-            else
-            {
-                File.Move(tempPath, path);
-            }
-        }
-        finally
-        {
-            DeleteFileIfPresent(tempPath);
-        }
-    }
-
-    private static void BackupIfPresent(string path, string backupPath)
-    {
-        if (File.Exists(path))
-        {
-            File.Copy(path, backupPath, overwrite: true);
-        }
-    }
-
-    private static void RestoreBackup(string path, string backupPath, bool hadExistingFile)
-    {
-        if (hadExistingFile && File.Exists(backupPath))
-        {
-            DeleteFileIfPresent(path);
-            File.Copy(backupPath, path, overwrite: true);
-            return;
-        }
-
-        DeleteFileIfPresent(path);
-    }
-
-    private static void DeleteFileIfPresent(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, CanonicalXmlSerializer.SerializeToUtf8(document, indented));
     }
 
     private sealed class InstanceShardWritePlan

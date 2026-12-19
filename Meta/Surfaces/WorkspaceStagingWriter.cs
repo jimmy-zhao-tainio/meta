@@ -1,6 +1,3 @@
-using System;
-using System.IO;
-
 namespace Meta.Surfaces;
 
 internal static class WorkspaceStagingWriter
@@ -9,171 +6,93 @@ internal static class WorkspaceStagingWriter
         string workspaceRoot,
         string modelPath,
         string instanceDirectoryPath,
+        string descriptor,
         Action<string> writeModel,
         Action<string> writeInstances)
     {
-        var stagingRootPath = Path.Combine(
-            workspaceRoot,
-            ".__workspace-staging." + Guid.NewGuid().ToString("N"));
-        var backupRootPath = Path.Combine(
-            workspaceRoot,
-            ".__workspace-backup." + Guid.NewGuid().ToString("N"));
-        var stagedModelPath = MapPathToStagingRoot(workspaceRoot, stagingRootPath, modelPath);
-        var stagedInstanceDirectoryPath = MapPathToStagingRoot(workspaceRoot, stagingRootPath, instanceDirectoryPath);
-        var backupModelPath = MapPathToStagingRoot(workspaceRoot, backupRootPath, modelPath);
-        var backupInstanceDirectoryPath = MapPathToStagingRoot(workspaceRoot, backupRootPath, instanceDirectoryPath);
+        var transaction = Path.Combine(workspaceRoot, ".__workspace-staging." + Guid.NewGuid().ToString("N"));
+        var staged = Path.Combine(transaction, "new");
+        var backup = Path.Combine(transaction, "original");
+        var model = Path.GetRelativePath(workspaceRoot, modelPath);
+        var instances = Path.GetRelativePath(workspaceRoot, instanceDirectoryPath);
+        var stagedModel = Path.Combine(staged, model);
+        var stagedInstances = Path.Combine(staged, instances);
+        var stagedDescriptor = Path.Combine(staged, WorkspaceMetaFile.FileName);
+        var undo = new Stack<Action>(4);
+        var preserveRecovery = false;
 
-        Directory.CreateDirectory(stagingRootPath);
+        // Record only completed moves. An unsuccessful move leaves its source alone.
+        void Move(string source, string destination, Action<string, string> move)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            move(source, destination);
+            undo.Push(() => move(destination, source));
+        }
+
+        Directory.CreateDirectory(staged);
         try
         {
-            writeModel(stagedModelPath);
-            writeInstances(stagedInstanceDirectoryPath);
-            ReplaceFileFromStaging(modelPath, stagedModelPath, backupModelPath);
-            ReplaceDirectoryFromStaging(instanceDirectoryPath, stagedInstanceDirectoryPath, backupInstanceDirectoryPath);
+            File.WriteAllText(stagedDescriptor, descriptor);
+            writeModel(stagedModel);
+            writeInstances(stagedInstances);
+
+            if (File.Exists(instanceDirectoryPath))
+            {
+                throw new IOException($"Expected an instance directory at '{instanceDirectoryPath}', found a file.");
+            }
+
+            if (File.Exists(modelPath))
+            {
+                Move(modelPath, Path.Combine(backup, model), File.Move);
+            }
+
+            if (Directory.Exists(instanceDirectoryPath))
+            {
+                Move(instanceDirectoryPath, Path.Combine(backup, instances), Directory.Move);
+            }
+
+            Move(stagedModel, modelPath, File.Move);
+            if (Directory.Exists(stagedInstances))
+            {
+                Move(stagedInstances, instanceDirectoryPath, Directory.Move);
+            }
+
+            // Publish the descriptor last. No user-owned .bak file is involved.
+            File.Move(stagedDescriptor, Path.Combine(workspaceRoot, WorkspaceMetaFile.FileName), overwrite: true);
         }
-        catch
+        catch (Exception publicationFailure)
         {
-            RestoreFileFromBackup(modelPath, backupModelPath);
-            RestoreDirectoryFromBackup(instanceDirectoryPath, backupInstanceDirectoryPath);
+            List<Exception>? failures = null;
+            while (undo.TryPop(out var restore))
+            {
+                try
+                {
+                    restore();
+                }
+                catch (Exception failure)
+                {
+                    (failures ??= []).Add(failure);
+                }
+            }
+
+            if (failures != null)
+            {
+                preserveRecovery = true;
+                throw new WorkspacePublicationException(
+                    workspaceRoot,
+                    transaction,
+                    publicationFailure,
+                    new AggregateException(failures));
+            }
+
             throw;
         }
         finally
         {
-            DeleteDirectoryIfExists(stagingRootPath);
-            DeleteDirectoryIfExists(backupRootPath);
-        }
-    }
-
-    private static string MapPathToStagingRoot(
-        string rootPath,
-        string stagingRootPath,
-        string resolvedFinalPath)
-    {
-        var relative = Path.GetRelativePath(rootPath, resolvedFinalPath);
-        return Path.GetFullPath(Path.Combine(stagingRootPath, relative));
-    }
-
-    private static void ReplaceFileFromStaging(string finalPath, string stagedPath, string backupPath)
-    {
-        DeleteDirectoryIfExists(finalPath);
-        DeleteIfExists(backupPath);
-
-        if (File.Exists(finalPath))
-        {
-            var backupDirectory = Path.GetDirectoryName(backupPath);
-            if (!string.IsNullOrWhiteSpace(backupDirectory))
+            if (!preserveRecovery)
             {
-                Directory.CreateDirectory(backupDirectory);
+                Directory.Delete(transaction, recursive: true);
             }
-
-            File.Move(finalPath, backupPath);
-        }
-
-        if (!File.Exists(stagedPath))
-        {
-            DeleteIfExists(finalPath);
-            return;
-        }
-
-        var finalDirectory = Path.GetDirectoryName(finalPath);
-        if (!string.IsNullOrWhiteSpace(finalDirectory))
-        {
-            Directory.CreateDirectory(finalDirectory);
-        }
-
-        File.Move(stagedPath, finalPath);
-    }
-
-    private static void ReplaceDirectoryFromStaging(string finalPath, string stagedPath, string backupPath)
-    {
-        DeleteIfExists(finalPath);
-        DeleteDirectoryIfExists(backupPath);
-
-        if (Directory.Exists(finalPath))
-        {
-            var backupDirectory = Path.GetDirectoryName(backupPath);
-            if (!string.IsNullOrWhiteSpace(backupDirectory))
-            {
-                Directory.CreateDirectory(backupDirectory);
-            }
-
-            Directory.Move(finalPath, backupPath);
-        }
-        else if (File.Exists(finalPath))
-        {
-            File.Delete(finalPath);
-        }
-
-        if (!Directory.Exists(stagedPath))
-        {
-            DeleteDirectoryIfExists(finalPath);
-            return;
-        }
-
-        var finalDirectory = Path.GetDirectoryName(finalPath);
-        if (!string.IsNullOrWhiteSpace(finalDirectory))
-        {
-            Directory.CreateDirectory(finalDirectory);
-        }
-
-        Directory.Move(stagedPath, finalPath);
-    }
-
-    private static void RestoreFileFromBackup(string finalPath, string backupPath)
-    {
-        if (File.Exists(finalPath))
-        {
-            File.Delete(finalPath);
-        }
-
-        if (!File.Exists(backupPath))
-        {
-            return;
-        }
-
-        var finalDirectory = Path.GetDirectoryName(finalPath);
-        if (!string.IsNullOrWhiteSpace(finalDirectory))
-        {
-            Directory.CreateDirectory(finalDirectory);
-        }
-
-        File.Move(backupPath, finalPath);
-    }
-
-    private static void RestoreDirectoryFromBackup(string finalPath, string backupPath)
-    {
-        if (Directory.Exists(finalPath))
-        {
-            Directory.Delete(finalPath, recursive: true);
-        }
-
-        if (!Directory.Exists(backupPath))
-        {
-            return;
-        }
-
-        var finalDirectory = Path.GetDirectoryName(finalPath);
-        if (!string.IsNullOrWhiteSpace(finalDirectory))
-        {
-            Directory.CreateDirectory(finalDirectory);
-        }
-
-        Directory.Move(backupPath, finalPath);
-    }
-
-    private static void DeleteIfExists(string path)
-    {
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-    }
-
-    private static void DeleteDirectoryIfExists(string path)
-    {
-        if (Directory.Exists(path))
-        {
-            Directory.Delete(path, recursive: true);
         }
     }
 }
