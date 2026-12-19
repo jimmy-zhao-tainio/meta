@@ -158,6 +158,7 @@ public static class XmlWorkspaceWriter
             workspaceRoot,
             modelPath,
             instanceDirectoryPath,
+            XmlWorkspaceLayout.IsShardFile,
             WorkspaceMetaFile.Serialize(normalizedConfig, "xml", "."),
             writeModel: path => WriteDocument(
                 ModelXmlCodec.BuildDocument(workspace.Model),

@@ -68,6 +68,8 @@ public sealed class CSharpWorkspaceOwnershipTests
 
         Assert.Equal(["Demo.meta.cs"], WorkspaceMetaFile.Read(fixture.Root).Sources);
         Assert.Equal("Demo", await workspace.ReadModelNameAsync());
+        Assert.Null(InMemoryWorkspaceComparer.FindDifference(
+            DemoState(), await WorkspaceComposition.MaterializeAsync(workspace)));
         Assert.Equal(before, fixture.ReadUnownedFiles());
     }
 
@@ -229,6 +231,98 @@ public sealed class CSharpWorkspaceOwnershipTests
     }
 
     [Fact]
+    public async Task BackupCleanupFailureDoesNotLoseTheSavedEditOnTheNextSave()
+    {
+        // Windows cannot remove a backup while its file is open without delete sharing.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var fixture = ProjectFixture.CreateEmpty();
+        var root = Path.Combine(fixture.Root, "workspace");
+        await CSharpWorkspace.CreateAsync(DemoState(), root);
+        await using var opened = await CSharpWorkspace.OpenAsync(root);
+        FileStream? held = null;
+        await PublicationTestGate.WaitAsync();
+        try
+        {
+            CSharpWorkspacePublicationTestHooks.Checkpoint = (path, checkpoint) =>
+            {
+                if (path == root && checkpoint == CSharpWorkspacePublicationCheckpoint.AfterNewStatePublished)
+                {
+                    var backup = Assert.Single(Directory.GetDirectories(fixture.Root, ".workspace.meta-backup-*"));
+                    held = File.OpenRead(Path.Combine(backup, "Demo.meta.cs"));
+                }
+            };
+            await opened.ExecuteAsync([new Operation.SetProperty("Node", "child", "RequiredText", "Changed")]);
+            Assert.NotNull(held);
+            Assert.True(File.Exists(held.Name));
+        }
+        finally
+        {
+            CSharpWorkspacePublicationTestHooks.Checkpoint = null;
+            held?.Dispose();
+            PublicationTestGate.Release();
+        }
+
+        await AssertSavedValues(opened, "Changed", string.Empty);
+        await opened.ExecuteAsync([new Operation.SetProperty("Node", "Root", "OptionalText", "Other")]);
+        await AssertSavedValues(opened, "Changed", "Other");
+    }
+
+    [Theory]
+    [InlineData("Demo.meta.cs")]
+    [InlineData("workspace.meta")]
+    public async Task ReadOnlyOwnedFileRejectsSaveBeforePublicationAndAllowsRetry(string fileName)
+    {
+        using var fixture = ProjectFixture.CreateEmpty();
+        var root = Path.Combine(fixture.Root, "workspace");
+        await CSharpWorkspace.CreateAsync(DemoState(), root);
+        await using var opened = await CSharpWorkspace.OpenAsync(root);
+        var original = Directory.GetFiles(root).ToDictionary(path => path, File.ReadAllBytes);
+        var file = new FileInfo(Path.Combine(root, fileName));
+        var change = new Operation.SetProperty("Node", "child", "RequiredText", "Changed");
+        file.IsReadOnly = true;
+        try
+        {
+            var failure = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+                await opened.ExecuteAsync([change]));
+            await AssertSavedValues(opened, "Child", string.Empty);
+            foreach (var (path, bytes) in original)
+            {
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+            }
+
+            Assert.Empty(Directory.GetDirectories(fixture.Root, ".workspace.meta-*"));
+            Assert.Contains(fileName, failure.Message);
+            Assert.Contains("read-only", failure.Message);
+            file.Refresh();
+            Assert.True(file.IsReadOnly);
+        }
+        finally
+        {
+            foreach (var owned in new DirectoryInfo(fixture.Root).EnumerateFiles(fileName, SearchOption.AllDirectories))
+            {
+                owned.IsReadOnly = false;
+            }
+        }
+
+        await opened.ExecuteAsync([change]);
+        await AssertSavedValues(opened, "Changed", string.Empty);
+    }
+
+    private static async Task AssertSavedValues(CSharpWorkspace opened, string childText, string rootOptional)
+    {
+        await using var reloaded = await CSharpWorkspace.OpenAsync(opened.RootPath);
+        Assert.Equal(childText, (await reloaded.ReadRecordAsync("Node", "child"))!.Values["RequiredText"]);
+        Assert.Equal(rootOptional, (await reloaded.ReadRecordAsync("Node", "Root"))!.Values["OptionalText"]);
+        Assert.Null(InMemoryWorkspaceComparer.FindDifference(
+            await WorkspaceComposition.MaterializeAsync(opened),
+            await WorkspaceComposition.MaterializeAsync(reloaded)));
+    }
+
+    [Fact]
     public async Task PublicationFailureRollsBackWhileTheWorkspaceRemainsProtected()
     {
         await PublicationTestGate.WaitAsync();
@@ -376,6 +470,92 @@ public sealed class CSharpWorkspaceOwnershipTests
         {
             CSharpWorkspacePublicationTestHooks.Checkpoint = null;
             PublicationTestGate.Release();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicationRejectsAValidSourceEditDuringCreationOrRename(bool rename)
+    {
+        using var fixture = ProjectFixture.CreateEmpty();
+        fixture.WriteUnownedProjectFiles();
+        var before = fixture.ReadUnownedFiles();
+        if (rename)
+        {
+            await CSharpWorkspace.CreateAsync(DemoState(), fixture.Root);
+        }
+
+        var descriptor = Path.Combine(fixture.Root, WorkspaceMetaFile.FileName);
+        var source = Path.Combine(fixture.Root, rename ? "Renamed.meta.cs" : "Demo.meta.cs");
+        var editAt = rename
+            ? CSharpWorkspacePublicationCheckpoint.AfterNewStatePublished
+            : CSharpWorkspacePublicationCheckpoint.AfterCreationSourcesMoved;
+        byte[]? edited = null;
+        string? preserved = null;
+        await PublicationTestGate.WaitAsync();
+        try
+        {
+            CSharpWorkspacePublicationTestHooks.Checkpoint = (path, checkpoint) =>
+            {
+                if (path != fixture.Root || checkpoint != editAt)
+                {
+                    return;
+                }
+
+                Assert.True(WorkspaceWriteLock.IsActive(path));
+                Assert.Equal(rename, File.Exists(descriptor));
+                var text = File.ReadAllText(source);
+                var changed = text.Replace("\"Child\"", "\"Changed\"", StringComparison.Ordinal);
+                Assert.NotEqual(text, changed);
+                File.WriteAllText(source, changed);
+                edited = File.ReadAllBytes(source);
+            };
+
+            if (rename)
+            {
+                var oldDescriptor = await File.ReadAllBytesAsync(descriptor);
+                var oldSource = await File.ReadAllBytesAsync(Path.Combine(fixture.Root, "Demo.meta.cs"));
+                await using var workspace = await CSharpWorkspace.OpenAsync(fixture.Root);
+                var error = await Assert.ThrowsAsync<WorkspacePublicationException>(async () =>
+                    await workspace.ExecuteAsync([new Operation.RenameModel("Demo", "Renamed")]));
+                preserved = error.RecoveryPath;
+                Assert.IsType<InvalidDataException>(error.PublicationFailure);
+                Assert.IsType<IOException>(error.RollbackFailure);
+                Assert.Equal("Demo", await workspace.ReadModelNameAsync());
+                Assert.Equal(oldDescriptor, await File.ReadAllBytesAsync(Path.Combine(preserved, WorkspaceMetaFile.FileName)));
+                Assert.Equal(oldSource, await File.ReadAllBytesAsync(Path.Combine(preserved, "Demo.meta.cs")));
+                await using var backup = await CSharpWorkspace.OpenAsync(preserved);
+                Assert.Null(InMemoryWorkspaceComparer.FindDifference(
+                    DemoState(), await WorkspaceComposition.MaterializeAsync(backup)));
+                await using var destination = await CSharpWorkspace.OpenAsync(fixture.Root);
+                Assert.Equal("Renamed", await destination.ReadModelNameAsync());
+                var child = await destination.ReadRecordAsync("Node", "child");
+                Assert.Equal("Changed", child!.Values["RequiredText"]);
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<WorkspaceCreationException>(() =>
+                    CSharpWorkspace.CreateAsync(DemoState(), fixture.Root));
+                preserved = error.StagingPath;
+                Assert.IsType<InvalidDataException>(error.CreationFailure);
+                Assert.IsType<IOException>(error.CleanupFailure);
+                Assert.False(File.Exists(descriptor));
+            }
+
+            Assert.NotNull(edited);
+            Assert.Equal(edited, await File.ReadAllBytesAsync(source));
+            Assert.False(File.Exists(Path.Combine(fixture.Root, ".meta.lock")));
+            Assert.Equal(before, fixture.ReadUnownedFiles());
+        }
+        finally
+        {
+            CSharpWorkspacePublicationTestHooks.Checkpoint = null;
+            PublicationTestGate.Release();
+            if (preserved != null && Directory.Exists(preserved))
+            {
+                Directory.Delete(preserved, recursive: true);
+            }
         }
     }
 

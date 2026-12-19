@@ -97,7 +97,7 @@ public sealed class CSharpWorkspace : IMetaWorkspace
             await WriteSourcesAsync(stagePath, output.Sources, cancellationToken)
                 .ConfigureAwait(false);
             WorkspaceMetaFile.WriteCSharp(stagePath, sourcePaths);
-            await ValidateStagedAsync(stagePath, workspace, cancellationToken)
+            await ReadVerifiedSnapshotAsync(stagePath, sourcePaths, workspace, cancellationToken)
                 .ConfigureAwait(false);
 
             writeLock = WorkspaceWriteLock.Acquire(rootPath);
@@ -121,6 +121,8 @@ public sealed class CSharpWorkspace : IMetaWorkspace
                 publishedDescriptorBytes = File.ReadAllBytes(stagedDescriptorPath);
                 File.Move(stagedDescriptorPath, descriptorPath);
                 descriptorPublished = true;
+                await ReadVerifiedSnapshotAsync(rootPath, sourcePaths, workspace, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception creationFailure)
             {
@@ -152,7 +154,7 @@ public sealed class CSharpWorkspace : IMetaWorkspace
             {
                 if (!preserveStage)
                 {
-                    DeleteKnownTemporaryDirectory(stagePath);
+                    WorkspaceStagingWriter.TryCleanup(stagePath);
                 }
             }
             finally
@@ -172,7 +174,6 @@ public sealed class CSharpWorkspace : IMetaWorkspace
         var output = MetaCSharpWriter.Write(applied.Workspace);
         await PublishAsync(output, applied.Workspace, cancellationToken)
             .ConfigureAwait(false);
-        _state = applied.Workspace;
         return applied.Results;
     }
 
@@ -245,7 +246,7 @@ public sealed class CSharpWorkspace : IMetaWorkspace
             await WriteSourcesAsync(stagePath, output.Sources, cancellationToken)
                 .ConfigureAwait(false);
             WorkspaceMetaFile.WriteCSharp(stagePath, newSources);
-            await ValidateStagedAsync(stagePath, expected, cancellationToken)
+            await ReadVerifiedSnapshotAsync(stagePath, newSources, expected, cancellationToken)
                 .ConfigureAwait(false);
 
             writeLock = WorkspaceWriteLock.Acquire(RootPath);
@@ -287,6 +288,13 @@ public sealed class CSharpWorkspace : IMetaWorkspace
 
                 EnsureTargetPathsAvailable(RootPath, newSources, currentSources);
                 var currentDescriptorPath = Path.Combine(RootPath, WorkspaceMetaFile.FileName);
+                WorkspaceStagingWriter.RequireWritable(new FileInfo(currentDescriptorPath));
+                foreach (var source in currentSources)
+                {
+                    var path = WorkspaceMetaFile.ResolveCSharpSourcePath(RootPath, source);
+                    WorkspaceStagingWriter.RequireWritable(new FileInfo(path));
+                }
+
                 var backupDescriptorPath = Path.Combine(backupPath, WorkspaceMetaFile.FileName);
                 File.Copy(currentDescriptorPath, backupDescriptorPath, overwrite: false);
                 oldDescriptorBackedUp = true;
@@ -305,26 +313,18 @@ public sealed class CSharpWorkspace : IMetaWorkspace
                     RootPath,
                     CSharpWorkspacePublicationCheckpoint.AfterNewStatePublished);
 
-                var publishedMetadata = WorkspaceMetaFile.Read(RootPath);
-                if (!publishedMetadata.Sources.SequenceEqual(newSources, StringComparer.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        $"Published C# workspace '{RootPath}' does not declare the complete owned source set.");
-                }
-
-                var publishedSources = await ReadOwnedSourcesAsync(
-                        RootPath,
-                        publishedMetadata.Sources,
-                        cancellationToken)
+                var published = await ReadVerifiedSnapshotAsync(RootPath, newSources, expected, cancellationToken)
                     .ConfigureAwait(false);
-                var publishedState = MetaCSharpReader.Read(new MetaCSharp(publishedSources));
-                EnsureEquivalent(expected, publishedState);
-                _ownedSources = publishedMetadata.Sources;
+                var fingerprint = CalculateFingerprint(
+                    published.Metadata,
+                    published.OwnedSources,
+                    published.Sources);
+
+                // Advance the open workspace and its conflict check together, before cleanup.
+                _state = expected;
+                _ownedSources = published.OwnedSources;
                 _explicitOwnership = true;
-                _fingerprint = CalculateFingerprint(
-                    publishedMetadata,
-                    _ownedSources,
-                    publishedSources);
+                _fingerprint = fingerprint;
             }
             catch (Exception publicationFailure)
             {
@@ -365,21 +365,15 @@ public sealed class CSharpWorkspace : IMetaWorkspace
         {
             try
             {
-                DeleteKnownTemporaryDirectory(stagePath);
+                WorkspaceStagingWriter.TryCleanup(stagePath);
+                if (!preserveBackup && backupPath != null)
+                {
+                    WorkspaceStagingWriter.TryCleanup(backupPath);
+                }
             }
             finally
             {
-                try
-                {
-                    if (!preserveBackup && backupPath != null)
-                    {
-                        DeleteKnownTemporaryDirectory(backupPath);
-                    }
-                }
-                finally
-                {
-                    writeLock?.Dispose();
-                }
+                writeLock?.Dispose();
             }
         }
     }
@@ -467,20 +461,28 @@ public sealed class CSharpWorkspace : IMetaWorkspace
             lastFailure);
     }
 
-    private static async Task ValidateStagedAsync(
-        string stagePath,
+    private static async Task<CSharpWorkspaceSnapshot> ReadVerifiedSnapshotAsync(
+        string rootPath,
+        IReadOnlyList<string> expectedSources,
         InMemoryWorkspace expected,
         CancellationToken cancellationToken)
     {
-        var metadata = WorkspaceMetaFile.Read(stagePath);
-        EnsureCSharp(metadata, stagePath);
+        var metadata = WorkspaceMetaFile.Read(rootPath);
+        EnsureCSharp(metadata, rootPath);
+        if (!metadata.Sources.SequenceEqual(expectedSources, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Published C# workspace '{rootPath}' does not declare the complete owned source set.");
+        }
+
         var sources = await ReadOwnedSourcesAsync(
-                stagePath,
+                rootPath,
                 metadata.Sources,
                 cancellationToken)
             .ConfigureAwait(false);
         var actual = MetaCSharpReader.Read(new MetaCSharp(sources));
         EnsureEquivalent(expected, actual);
+        return new CSharpWorkspaceSnapshot(metadata, metadata.Sources, sources);
     }
 
     private static async Task<IReadOnlyDictionary<string, string>> ReadOwnedSourcesAsync(
@@ -780,14 +782,6 @@ public sealed class CSharpWorkspace : IMetaWorkspace
             $".{workspaceName}.meta-{purpose}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
         return path;
-    }
-
-    private static void DeleteKnownTemporaryDirectory(string path)
-    {
-        if (Directory.Exists(path))
-        {
-            Directory.Delete(path, recursive: true);
-        }
     }
 
     private static void TryDeleteFile(string path)

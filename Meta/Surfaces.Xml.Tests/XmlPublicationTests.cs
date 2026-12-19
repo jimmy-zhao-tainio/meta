@@ -22,8 +22,65 @@ public sealed class XmlPublicationTests : IDisposable
 
     [Theory]
     [InlineData("instances/Node.xml")]
+    [InlineData("model.xml")]
     [InlineData("workspace.meta")]
-    public async Task ReadLockDuringPublicationPreservesEveryShardOnWindows(string lockedPath)
+    public async Task ReadOnlyFileRejectsSaveBeforePublicationAndAllowsRetry(string relativePath)
+    {
+        await XmlWorkspaceWriter.WriteNewAsync(WorkspaceTestData.BuildState(), root);
+        await using var opened = await XmlWorkspaceReader.OpenAsync(root);
+        var original = Snapshot();
+        var file = new FileInfo(Path.Combine(root, relativePath));
+        var change = new Operation.SetProperty("Node", "child", "RequiredText", "Changed");
+        file.IsReadOnly = true;
+        try
+        {
+            var failure = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+                await opened.ExecuteAsync([change]));
+            await AssertUnchanged(original, opened);
+            Assert.Contains(file.Name, failure.Message);
+            Assert.Contains("read-only", failure.Message);
+            file.Refresh();
+            Assert.True(file.IsReadOnly);
+        }
+        finally
+        {
+            file.IsReadOnly = false;
+        }
+
+        await opened.ExecuteAsync([change]);
+        await using var reloaded = await XmlWorkspaceReader.OpenAsync(root);
+        Assert.Equal("Changed", (await reloaded.ReadRecordAsync("Node", "child"))!.Values["RequiredText"]);
+        Assert.Equal(reloaded.Fingerprint, opened.Fingerprint);
+    }
+
+    [Fact]
+    public async Task SaveLeavesFilesOutsideTheShardSetInPlace()
+    {
+        await XmlWorkspaceWriter.WriteNewAsync(WorkspaceTestData.BuildState(), root);
+        await using var opened = await XmlWorkspaceReader.OpenAsync(root);
+        var archive = Directory.CreateDirectory(Path.Combine(opened.InstanceDirectoryPath, "archive"));
+        var nested = Path.Combine(archive.FullName, "Node.xml");
+        var backup = new FileInfo(Path.Combine(opened.InstanceDirectoryPath, "Node.xml.bak"));
+        File.WriteAllText(nested, "unrelated");
+        File.WriteAllText(backup.FullName, "protected");
+        backup.IsReadOnly = true;
+
+        await opened.ExecuteAsync([new Operation.SetProperty("Node", "child", "RequiredText", "Changed")]);
+
+        Assert.Equal("unrelated", File.ReadAllText(nested));
+        Assert.Equal("protected", File.ReadAllText(backup.FullName));
+        backup.Refresh();
+        Assert.True(backup.IsReadOnly);
+        Assert.Empty(Directory.GetDirectories(root, ".__workspace-*"));
+        await using var reloaded = await XmlWorkspaceReader.OpenAsync(root);
+        Assert.Equal("Changed", (await reloaded.ReadRecordAsync("Node", "child"))!.Values["RequiredText"]);
+    }
+
+    [Theory]
+    [InlineData("instances/Node.xml", false)]
+    [InlineData("workspace.meta", false)]
+    [InlineData("workspace.meta", true)]
+    public async Task ReadLockDuringPublicationPreservesEveryShardOnWindows(string lockedPath, bool sharedDirectory)
     {
         // Unix permits renaming a directory containing an open file.
         if (!OperatingSystem.IsWindows())
@@ -36,6 +93,11 @@ public sealed class XmlPublicationTests : IDisposable
         state.Instance.GetOrCreateEntityRecords("Other").Add(new GenericRecord { Id = "keep" });
         await XmlWorkspaceWriter.WriteNewAsync(state, root);
         await using var opened = await XmlWorkspaceReader.OpenAsync(root);
+        if (sharedDirectory)
+        {
+            File.WriteAllText(Path.Combine(opened.InstanceDirectoryPath, "notes.txt"), "keep");
+        }
+
         var original = Snapshot();
 
         using (File.Open(Path.Combine(root, lockedPath), FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -84,5 +146,16 @@ public sealed class XmlPublicationTests : IDisposable
         Assert.Equal(opened.Fingerprint, reloaded.Fingerprint);
     }
 
-    public void Dispose() => Directory.Delete(root, recursive: true);
+    public void Dispose()
+    {
+        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            if (file.IsReadOnly)
+            {
+                file.IsReadOnly = false;
+            }
+        }
+
+        Directory.Delete(root, recursive: true);
+    }
 }

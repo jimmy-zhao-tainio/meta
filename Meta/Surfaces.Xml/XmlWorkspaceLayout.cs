@@ -7,6 +7,9 @@ internal sealed class XmlWorkspaceLayout
     private readonly Dictionary<RecordAddress, string> _shardByRecord =
         new(RecordAddressComparer.Instance);
 
+    public static bool IsShardFile(string path) =>
+        path.EndsWith(".xml", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
     public string? FindShard(string entityName, string recordId)
     {
         return _shardByRecord.TryGetValue(

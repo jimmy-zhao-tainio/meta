@@ -556,6 +556,75 @@ public sealed class XmlWorkspaceTests
     }
 
     [Fact]
+    public void PublicationPreservesFilesAddedBesideTheShardsDuringStaging()
+    {
+        var root = Directory.CreateTempSubdirectory("meta-xml-stage-").FullName;
+        var instances = Directory.CreateDirectory(Path.Combine(root, "instances")).FullName;
+        var notes = Path.Combine(instances, "notes.txt");
+        try
+        {
+            File.WriteAllText(Path.Combine(instances, "Old.xml"), "old");
+            WorkspaceStagingWriter.SaveByStagingConfiguredPaths(
+                root, Path.Combine(root, "model.xml"), instances,
+                name => name.EndsWith(".xml", StringComparison.Ordinal), "descriptor",
+                writeModel: path => File.WriteAllText(path, "model"),
+                writeInstances: path =>
+                {
+                    Directory.CreateDirectory(path);
+                    File.WriteAllText(Path.Combine(path, "New.xml"), "new");
+                    File.WriteAllText(notes, "keep");
+                });
+
+            Assert.Equal("keep", File.ReadAllText(notes));
+            Assert.False(File.Exists(Path.Combine(instances, "Old.xml")));
+            Assert.Equal("new", File.ReadAllText(Path.Combine(instances, "New.xml")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StagingCleanupCannotTurnACommittedSaveIntoAFailure()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Directory.CreateTempSubdirectory("meta-xml-cleanup-").FullName;
+        var model = Path.Combine(root, "model.xml");
+        var descriptor = Path.Combine(root, WorkspaceMetaFile.FileName);
+        FileInfo? leftover = null;
+        try
+        {
+            WorkspaceStagingWriter.SaveByStagingConfiguredPaths(
+                root, model, Path.Combine(root, "instances"), _ => true, "descriptor",
+                writeModel: path =>
+                {
+                    File.WriteAllText(path, "model");
+                    leftover = new FileInfo(path + ".tmp");
+                    File.WriteAllText(leftover.FullName, "temporary");
+                    leftover.IsReadOnly = true;
+                },
+                writeInstances: _ => { });
+
+            Assert.Equal("descriptor", File.ReadAllText(descriptor));
+            Assert.Equal("model", File.ReadAllText(model));
+        }
+        finally
+        {
+            if (leftover != null && File.Exists(leftover.FullName))
+            {
+                leftover.IsReadOnly = false;
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Save_RootWorkspaceConfigWriteFailure_DoesNotPersistMetadataChanges()
     {
         var (workspace, sampleRoot) = await TestWorkspaceFactory.LoadCanonicalSampleWorkspaceAsync();

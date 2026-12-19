@@ -180,7 +180,8 @@ public static class XmlWorkspaceReader
             return EmptyInstance(model);
         }
 
-        var shardFiles = Directory.GetFiles(directoryPath, "*.xml")
+        var shardFiles = Directory.EnumerateFiles(directoryPath)
+            .Where(XmlWorkspaceLayout.IsShardFile)
             .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return shardFiles.Count == 0
