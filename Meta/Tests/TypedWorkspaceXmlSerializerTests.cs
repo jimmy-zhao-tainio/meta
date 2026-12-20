@@ -1,5 +1,7 @@
 using Meta.Operations.Domain;
 using Meta.Integration;
+using Meta.Surfaces;
+using Meta.Surfaces.Configuration;
 using Meta.Surfaces.Xml;
 using TestTyped;
 
@@ -63,6 +65,58 @@ public sealed class TypedWorkspaceXmlSerializerTests
         finally
         {
             DeleteDirectoryIfExists(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WorkspaceNamedInstancesOwnsItsEditsEvenWhenItsParentIsAWorkspace()
+    {
+        var parent = CreateTempRoot();
+        try
+        {
+            var contract = FixtureContract();
+            TypedWorkspaceXmlSerializer.CreateWorkspace(parent, contract, Binding);
+            var layout = MetaWorkspace.CreateDefault();
+            MetaWorkspace.SetInstanceDir(layout, "rows");
+            WorkspaceMetaFile.WriteXml(parent, layout);
+
+            var child = Path.Combine(parent, "instances");
+            var model = new TestTypedModel { AlphaList = { new Alpha { Id = "one", Name = "Child" } } };
+            TypedWorkspaceModelMapper.Create(model, contract, Binding, child, "xml");
+            model.AlphaList[0].Name = "Changed";
+            TypedWorkspaceModelMapper.Save(model, child, Binding);
+
+            Assert.Empty(TypedWorkspaceModelMapper.Load(parent, Binding).AlphaList);
+            Assert.Equal("Changed", Assert.Single(TypedWorkspaceModelMapper.Load(child, Binding).AlphaList).Name);
+            Assert.Equal(child, TypedWorkspaceXmlSerializer.RequireWorkspace(child, Binding));
+            Assert.Equal("Changed", Assert.Single(TypedWorkspaceXmlSerializer.Load(child, Binding).AlphaList).Name);
+            var shards = Path.Combine(child, "instances");
+            Assert.Equal(child, TypedWorkspaceXmlSerializer.RequireWorkspace(shards, Binding));
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(parent);
+        }
+    }
+
+    [Fact]
+    public async Task InstancesFolderOutsideTheConfiguredLayoutDoesNotSelectTheParent()
+    {
+        var parent = CreateTempRoot();
+        try
+        {
+            TypedWorkspaceXmlSerializer.CreateWorkspace(parent, FixtureContract(), Binding);
+            var layout = MetaWorkspace.CreateDefault();
+            MetaWorkspace.SetInstanceDir(layout, "rows");
+            WorkspaceMetaFile.WriteXml(parent, layout);
+            var other = Directory.CreateDirectory(Path.Combine(parent, "instances")).FullName;
+
+            Assert.False(TypedWorkspaceXmlSerializer.IsWorkspace(other, Binding));
+            await Assert.ThrowsAsync<FileNotFoundException>(() => XmlWorkspaceReader.OpenAsync(other));
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(parent);
         }
     }
 

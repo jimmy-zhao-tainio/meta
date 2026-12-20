@@ -1,10 +1,5 @@
 internal sealed partial class CliRuntime
 {
-    string DefaultWorkspacePath()
-    {
-        return string.IsNullOrWhiteSpace(globalWorkspacePath) ? Environment.CurrentDirectory : globalWorkspacePath;
-    }
-
     string ResolveCSharpOutputDirectory(string outputPath)
     {
         if (outputPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -22,33 +17,18 @@ internal sealed partial class CliRuntime
         return Path.GetFullPath(outputPath);
     }
 
-    string ResolveWorkspacePathForHints()
-    {
-        if (!string.IsNullOrWhiteSpace(globalWorkspacePath))
-        {
-            return globalWorkspacePath;
-        }
-
-        if (currentInvocation is not null)
-        {
-            return OptionalValue("workspace", DefaultWorkspacePath());
-        }
-
-        return DefaultWorkspacePath();
-    }
-
     string ResolveWorkspaceFileForHint(string workspacePath, string fileRelativePath)
     {
         try
         {
-            var context = ResolveWorkspaceFilesystemContext(workspacePath);
             var relative = fileRelativePath.Replace('/', Path.DirectorySeparatorChar);
             if (Path.IsPathRooted(relative))
             {
                 return relative;
             }
 
-            return Path.GetFullPath(Path.Combine(context.WorkspaceRootPath, relative));
+            var root = TypedWorkspaceXmlSerializer.ResolveWorkspaceRootFromPath(workspacePath);
+            return Path.GetFullPath(relative, root);
         }
         catch
         {

@@ -208,6 +208,27 @@ public sealed partial class CliStrictModeTests
     }
 
     [Fact]
+    public async Task XmlParseHintChecksTheRequestedWorkspaceForMergeMarkers()
+    {
+        var root = Directory.CreateTempSubdirectory("meta-xml-hint-");
+        try
+        {
+            var workspace = root.CreateSubdirectory("instances").FullName;
+            WriteXmlWorkspaceDescriptor(workspace);
+            await File.WriteAllTextAsync(Path.Combine(workspace, "model.xml"), "<<<<<<< HEAD");
+
+            var status = await RunCliAsync("status", "--workspace", workspace);
+
+            Assert.Equal(4, status.ExitCode);
+            Assert.Contains("Next: resolve git merge markers in model.xml.", status.CombinedOutput);
+        }
+        finally
+        {
+            DeleteDirectorySafe(root.FullName);
+        }
+    }
+
+    [Fact]
     public async Task ModelWithDisplayKeyAttribute_FailsWithClearError()
     {
         var workspaceRoot = CreateTempWorkspaceFromSamples();

@@ -571,7 +571,7 @@ internal sealed partial class CliRuntime
         var hints = new List<string>();
         IReadOnlyList<string> suggestions = Array.Empty<string>();
         var finalCode = code;
-        var resolvedWorkspacePath = ResolveWorkspacePathForHints();
+        var resolvedWorkspacePath = WorkspacePath();
 
         if ((string.Equals(finalCode, "E_FILE_NOT_FOUND", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(finalCode, "E_DIRECTORY_NOT_FOUND", StringComparison.OrdinalIgnoreCase) ||

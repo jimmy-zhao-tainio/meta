@@ -44,16 +44,4 @@ internal sealed partial class CliRuntime
                 $"workspace contractVersion '{contractVersion}' is newer than tool baseline '{SupportedContractMajorVersion}.{SupportedContractMinorVersion}'.");
         }
     }
-
-    (string WorkspaceRootPath, string MetadataRootPath) ResolveWorkspaceFilesystemContext(string workspacePath)
-    {
-        var absolutePath = Path.GetFullPath(workspacePath);
-        if (string.Equals(Path.GetFileName(absolutePath), "instances", StringComparison.OrdinalIgnoreCase))
-        {
-            var workspaceRoot = Directory.GetParent(absolutePath)?.FullName ?? absolutePath;
-            return (workspaceRoot, workspaceRoot);
-        }
-
-        return (absolutePath, absolutePath);
-    }
 }

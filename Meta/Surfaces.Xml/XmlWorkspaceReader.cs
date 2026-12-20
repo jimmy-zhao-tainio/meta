@@ -76,19 +76,32 @@ public static class XmlWorkspaceReader
         }
     }
 
-    private static string ResolveWorkspaceRoot(string inputPath)
+    internal static string ResolveWorkspaceRoot(string inputPath)
     {
-        if (!string.Equals(
-                Path.GetFileName(inputPath),
-                DefaultInstanceDirectoryName,
-                OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal))
+        var path = Path.TrimEndingDirectorySeparator(inputPath);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(Path.GetFileName(path), DefaultInstanceDirectoryName, comparison) ||
+            File.Exists(Path.Combine(path, WorkspaceMetaFile.FileName)))
         {
-            return inputPath;
+            return path;
         }
 
-        return Directory.GetParent(inputPath)?.FullName ?? inputPath;
+        // "instances" is a shortcut only when the parent actually uses it for its shards.
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null || !File.Exists(Path.Combine(parent, WorkspaceMetaFile.FileName)))
+        {
+            return path;
+        }
+
+        var metadata = WorkspaceMetaFile.Read(parent);
+        if (metadata.Representation != "xml")
+        {
+            return path;
+        }
+
+        var shards = WorkspacePathResolver.ResolvePathFromWorkspaceRoot(
+            parent, MetaWorkspaceGenerated.GetInstanceDir(metadata.Configuration));
+        return string.Equals(path, Path.TrimEndingDirectorySeparator(shards), comparison) ? parent : path;
     }
 
     private static bool ShouldRetry(string rootPath) =>

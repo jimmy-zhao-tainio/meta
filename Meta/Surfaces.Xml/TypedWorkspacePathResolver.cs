@@ -7,8 +7,6 @@ namespace Meta.Surfaces.Xml;
 
 internal static class TypedWorkspacePathResolver
 {
-    private const string DefaultInstanceDirectoryRelativePath = "instances";
-
     public static string ResolveWorkspaceRootFromPath(string inputPath)
     {
         var fullPath = Path.GetFullPath(inputPath);
@@ -17,15 +15,7 @@ internal static class TypedWorkspacePathResolver
             return Path.GetDirectoryName(fullPath) ?? fullPath;
         }
 
-        if (string.Equals(
-                Path.GetFileName(fullPath),
-                DefaultInstanceDirectoryRelativePath,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-        {
-            return Directory.GetParent(fullPath)?.FullName ?? fullPath;
-        }
-
-        return fullPath;
+        return XmlWorkspaceReader.ResolveWorkspaceRoot(fullPath);
     }
 
     public static string ResolveInstanceDirectoryPath(string workspaceRootPath)

@@ -12,7 +12,6 @@ internal sealed partial class CliRuntime
     private MetaCliInvocation? currentInvocation;
     private IMetaWorkspace? currentWorkspace;
     private MetaCliWorkspaces? currentWorkspaces;
-    private string? globalWorkspacePath;
     private bool globalStrict;
 
     public void UseArguments(IReadOnlyList<string> cliArgs)
@@ -25,6 +24,8 @@ internal sealed partial class CliRuntime
     {
         ArgumentNullException.ThrowIfNull(failure);
 
+        // Opening the selected workspace can fail before ExecuteBoundAsync runs.
+        currentInvocation = failure.Invocation;
         return failure.Kind switch
         {
             MetaCliRuntimeFailureKind.CommandSurfaceLoadFailed => PrintDataError(
@@ -57,7 +58,6 @@ internal sealed partial class CliRuntime
 
         args = cliArgs.ToArray();
         currentInvocation = invocation;
-        globalWorkspacePath = OptionalValue("workspace", string.Empty);
         globalStrict = Flag("strict");
 
         var exitCode = 0;
@@ -270,8 +270,9 @@ internal sealed partial class CliRuntime
     private MetaCliWorkspaces CurrentWorkspaces =>
         currentWorkspaces ?? throw new InvalidOperationException("Command does not have bound workspaces.");
 
-    private string WorkspacePath() =>
-        OptionalValue("workspace", DefaultWorkspacePath());
+    private string WorkspacePath() => currentInvocation is null
+        ? Environment.CurrentDirectory
+        : OptionalValue("workspace", Environment.CurrentDirectory);
 
     private string CommandToken() =>
         Invocation.Command.Token ?? Invocation.Command.Name;
